@@ -41,6 +41,13 @@ impl Default for PoolConfig {
 }
 
 type FrameKey = (String, i64, u32, u32);
+#[cfg(feature = "ffmpeg")]
+type DecoderKey = (String, u32, u32, usize);
+#[cfg(feature = "ffmpeg")]
+type DecoderSlot = Arc<Mutex<Option<crate::ffmpeg::VideoDecoder>>>;
+/// open video decoders kept at most (least recently used ones are closed)
+#[cfg(feature = "ffmpeg")]
+const MAX_DECODERS: usize = 24;
 
 struct ByteLru {
     map: LruCache<FrameKey, Arc<VideoFrame>>,
@@ -73,8 +80,11 @@ pub struct MediaPool {
     audio_blocks: Mutex<LruCache<(String, u32, i64), Arc<Vec<f32>>>>,
     audio_failed: Mutex<HashSet<String>>,
     peaks: Mutex<HashMap<String, Option<Arc<Peaks>>>>,
+    /// open decoders by (file, size, slot) with their last-use tick
     #[cfg(feature = "ffmpeg")]
-    video_decoders: Mutex<HashMap<(String, u32, u32, usize), Arc<Mutex<Option<crate::ffmpeg::VideoDecoder>>>>>,
+    video_decoders: Mutex<HashMap<DecoderKey, (DecoderSlot, u64)>>,
+    #[cfg(feature = "ffmpeg")]
+    decoder_tick: std::sync::atomic::AtomicU64,
     video_failed: Mutex<HashSet<String>>,
 }
 
@@ -102,6 +112,8 @@ impl MediaPool {
             peaks: Mutex::new(HashMap::new()),
             #[cfg(feature = "ffmpeg")]
             video_decoders: Mutex::new(HashMap::new()),
+            #[cfg(feature = "ffmpeg")]
+            decoder_tick: std::sync::atomic::AtomicU64::new(0),
             video_failed: Mutex::new(HashSet::new()),
         }
     }
@@ -126,6 +138,14 @@ impl MediaPool {
         let mut f = self.frames.lock();
         f.map.clear();
         f.bytes = 0;
+    }
+
+    /// Number of open video decoders (bounded; least recently used are closed).
+    pub fn open_decoders(&self) -> usize {
+        #[cfg(feature = "ffmpeg")]
+        return self.video_decoders.lock().len();
+        #[cfg(not(feature = "ffmpeg"))]
+        0
     }
 
     pub fn frame_cache_bytes(&self) -> usize {
@@ -206,8 +226,19 @@ impl MediaPool {
         // one decoder per (file, size, slot). Lock order: map -> (released) -> decoder;
         // the map lock is never held while decoding.
         let dec = {
+            let tick = self.decoder_tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut map = self.video_decoders.lock();
-            map.entry((path.to_string(), tw, th, slot)).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
+            let k = (path.to_string(), tw, th, slot);
+            if !map.contains_key(&k) && map.len() >= MAX_DECODERS {
+                // close the least recently used decoder (a thread still using it
+                // keeps its Arc until it is done)
+                if let Some(old) = map.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone()) {
+                    map.remove(&old);
+                }
+            }
+            let e = map.entry(k).or_insert_with(|| (Arc::new(Mutex::new(None)), tick));
+            e.1 = tick;
+            e.0.clone()
         };
         let mut guard = dec.lock();
         // another thread may have decoded this frame while we waited

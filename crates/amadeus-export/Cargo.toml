@@ -1,6 +1,27 @@
 [package]
 name = "amadeus-export"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: export (FFmpeg encoders, GIF, image sequences, WAV), render queue, subtitles"
+
+[features]
+default = ["ffmpeg"]
+# MP4/MOV/MKV/WebM and compressed audio through FFmpeg (see amadeus-media).
+ffmpeg = ["dep:amadeus-media", "amadeus-media/ffmpeg"]
 
 [dependencies]
+amadeus-media = { path = "../amadeus-media", optional = true }
+anyhow.workspace = true
+serde.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+log.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+gif = "0.13"
+color_quant = "1.1"
+hound = "3"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json.workspace = true

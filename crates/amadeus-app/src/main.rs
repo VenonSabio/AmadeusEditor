@@ -3,10 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod ai_panel;
 mod app;
 mod demo;
 mod audio_bridge;
 mod effects_panel;
+mod export_panel;
 mod inspector;
 mod media_panel;
 mod mixer_panel;
@@ -35,10 +37,62 @@ fn icon() -> egui::IconData {
     egui::IconData { rgba, width: n, height: n }
 }
 
+fn cli_export(args: &[String], i: usize, pool: &std::sync::Arc<amadeus_media::MediaPool>) -> anyhow::Result<()> {
+    let out = std::path::PathBuf::from(args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--export precisa de um arquivo de saída"))?);
+    let project = if args.iter().any(|a| a == "--demo") {
+        demo::demo_project()
+    } else {
+        let p = args.iter().skip(1).find(|a| a.ends_with(".amadeus")).ok_or_else(|| anyhow::anyhow!("informe um projeto .amadeus ou --demo"))?;
+        amadeus_core::Document::load(std::path::Path::new(p))?.project
+    };
+    let list = amadeus_export::presets();
+    let n: usize = args.iter().position(|a| a == "--preset").and_then(|k| args.get(k + 1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let (name, preset) = list.get(n).cloned().ok_or_else(|| anyhow::anyhow!("preset {n} não existe (0..{})", list.len() - 1))?;
+    let mut s = export_panel::settings_for(&project, &preset, !args.iter().any(|a| a == "--keep-size"));
+    if let Some(ext) = out.extension().and_then(|e| e.to_str()) {
+        if let Some(c) = amadeus_export::Container::ALL.into_iter().find(|c| c.extension() == ext) {
+            s.container = c;
+        }
+    }
+    eprintln!("Amadeus Editor — exportando \"{}\" com \"{name}\" → {}", project.name, out.display());
+    let src = export_panel::sources(&project, pool, &s);
+    let (mut v, mut a) = (src.video, src.audio);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut last = -1i32;
+    let rep = amadeus_export::export(
+        &s,
+        &out,
+        src.duration,
+        v.as_mut().map(|b| b.as_mut() as &mut dyn amadeus_export::FrameSource),
+        a.as_mut().map(|b| b.as_mut() as &mut dyn amadeus_export::AudioSource),
+        &mut |p| {
+            let pct = (p.fraction * 100.0) as i32;
+            if pct / 10 != last / 10 {
+                last = pct;
+                eprintln!("  {pct}%");
+            }
+        },
+        &cancel,
+    )?;
+    eprintln!("pronto: {rep:?}");
+    Ok(())
+}
+
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let open = std::env::args().nth(1).map(std::path::PathBuf::from);
     let pool = amadeus_media::MediaPool::shared();
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--export") {
+        // headless render: amadeus [projeto.amadeus | --demo] --export saida.mp4 [--preset N]
+        std::process::exit(match cli_export(&args, i, &pool) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("erro: {e:#}");
+                1
+            }
+        });
+    }
     // warm the font system off the UI thread (loads every system font once)
     std::thread::spawn(|| { let _ = amadeus_render::text::list_system_fonts(); });
     let comp = std::sync::Arc::new(amadeus_render::Compositor::new());

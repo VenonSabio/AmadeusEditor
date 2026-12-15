@@ -89,8 +89,10 @@ dependencies = [
 name = "amadeus-app"
 version = "0.1.0"
 dependencies = [
+ "amadeus-ai",
  "amadeus-audio",
  "amadeus-core",
+ "amadeus-export",
  "amadeus-media",
  "amadeus-render",
  "anyhow",

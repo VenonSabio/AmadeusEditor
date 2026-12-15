@@ -51,6 +51,8 @@ pub struct Shared {
     /// audio device + playback clock (None if the audio engine failed)
     pub player: Option<amadeus_audio::Player>,
     player_rev: u64,
+    pub ai: crate::ai_panel::AiState,
+    pub export: crate::export_panel::ExportState,
 }
 
 impl Shared {
@@ -298,6 +300,8 @@ pub enum Tab {
     Inspector,
     History,
     Mixer,
+    Ai,
+    Export,
 }
 
 impl Tab {
@@ -310,6 +314,8 @@ impl Tab {
             Tab::Inspector => "Inspector",
             Tab::History => "Histórico",
             Tab::Mixer => "Mixer",
+            Tab::Ai => "Amadeus AI",
+            Tab::Export => "Exportar",
         }
     }
 }
@@ -339,6 +345,8 @@ impl TabViewer for Viewer<'_> {
             Tab::Inspector => inspector::show(ui, self.sh),
             Tab::History => history(ui, self.sh),
             Tab::Mixer => crate::mixer_panel::show(ui, self.sh),
+            Tab::Ai => crate::ai_panel::show(ui, self.sh),
+            Tab::Export => crate::export_panel::show(ui, self.sh),
         }
     }
     fn is_closeable(&self, _tab: &Tab) -> bool {
@@ -370,7 +378,7 @@ pub fn default_layout() -> DockState<Tab> {
     let [top, bottom] = tree.split_below(NodeIndex::root(), 0.56, vec![Tab::Timeline]);
     // old node keeps `fraction` of the area: Media | Preview | Inspector
     let [preview, _media] = tree.split_left(top, 0.20, vec![Tab::Media, Tab::Effects]);
-    let _ = tree.split_right(preview, 0.74, vec![Tab::Inspector, Tab::Mixer, Tab::History]);
+    let _ = tree.split_right(preview, 0.74, vec![Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History]);
     let _ = bottom;
     dock
 }
@@ -471,6 +479,8 @@ impl AmadeusApp {
             pending_close: false,
             player: None,
             player_rev: 0,
+            ai: Default::default(),
+            export: Default::default(),
         };
         let mut app = AmadeusApp { sh, dock: default_layout(), show_about: false, recoveries: amadeus_core::Document::pending_recoveries(), ui_scale, snapshot: None };
         let args: Vec<String> = std::env::args().collect();
@@ -490,6 +500,22 @@ impl AmadeusApp {
                 })
                 .ok()
         };
+        if let Some(name) = arg_after("--tab") {
+            let tab = match name.as_str() {
+                "ai" => Some(Tab::Ai),
+                "mixer" => Some(Tab::Mixer),
+                "export" => Some(Tab::Export),
+                "effects" => Some(Tab::Effects),
+                "history" => Some(Tab::History),
+                _ => None,
+            };
+            if let Some(path) = tab.and_then(|t| app.dock.find_tab(&t)) {
+                let _ = app.dock.set_active_tab(path);
+            }
+        }
+        if let Some(text) = arg_after("--ask") {
+            app.sh.ai.prefill(&text);
+        }
         if args.iter().any(|a| a == "--demo") {
             app.sh.doc = Document::default();
             app.sh.doc.project = crate::demo::demo_project();
@@ -774,7 +800,7 @@ impl AmadeusApp {
                 }
             });
             ui.menu_button("Janela", |ui| {
-                for t in [Tab::Media, Tab::Effects, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Mixer, Tab::History] {
+                for t in [Tab::Media, Tab::Effects, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History] {
                     let open = self.dock.find_tab(&t).is_some();
                     if ui.selectable_label(open, t.title()).clicked() {
                         if let Some(loc) = self.dock.find_tab(&t) {
