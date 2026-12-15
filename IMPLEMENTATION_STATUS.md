@@ -1,12 +1,12 @@
 # Estado da implementação
 
-Legenda: ⬜ Não iniciada · 🟨 Em desenvolvimento · 🟦 Implementada · 🟩 Testada (testes automatizados passando) · ✅ Validada (usada de ponta a ponta no app)
+Legenda: ⬜ Não iniciada · 🟨 Em desenvolvimento · 🟦 Implementada (sem teste automatizado) · 🟩 Testada (testes automatizados passando) · ✅ Validada (usada de ponta a ponta no app)
 
-Regra: nada é marcado como 🟩/✅ sem testes reais.
+Regra: nada é marcado como 🟩/✅ sem testes reais. Total atual: **176 testes automatizados passando** (core 23, media 13, render 48, audio 30, export 15, ai 43, mais 4 de media sem FFmpeg).
 
 _Atualizado: 2026-12-15_
 
-## amadeus-core
+## amadeus-core — modelo e edição
 | Funcionalidade | Estado |
 |---|---|
 | Modelo de projeto (sequências, tracks, clipes, mídia, efeitos, texto, multicam) + JSON | 🟩 |
@@ -20,20 +20,80 @@ _Atualizado: 2026-12-15_
 | Snapping | 🟩 |
 | Undo/redo (snapshots LZ4), interações longas como 1 passo | 🟩 |
 | Salvar atômico, histórico de versões, autosave e recuperação | 🟩 |
+| Primeiro vídeo numa sequência vazia adota resolução/fps do clipe | 🟩 |
 | Reconectar mídia offline, consolidar mídia | 🟦 |
 
-## amadeus-media
+## amadeus-media — decodificação
 | Funcionalidade | Estado |
 |---|---|
-| Áudio (Symphonia) com seek preciso, cache em blocos, resampling sinc | 🟩 |
+| Áudio (Symphonia) com seek preciso, cache em blocos, resampling sinc, edit list AAC | 🟩 |
 | Imagens raster e SVG | 🟩 |
 | Waveforms com cache em disco | 🟩 |
-| Vídeo via FFmpeg 8.1 com GPU | 🟨 |
-| Proxies | 🟨 |
+| Vídeo via FFmpeg 8.1: seek exato por quadro, VFR, 10-bit, rotação | 🟩 |
+| Decodificação por GPU (CUDA / D3D11VA) com fallback para CPU | 🟩 |
+| Proxies (NVENC, cancelável) | 🟩 (motor) · ⬜ (botão na interface) |
 
-## amadeus-render — 🟨 em desenvolvimento
-## amadeus-audio — 🟨 em desenvolvimento
-## amadeus-export — 🟨 em desenvolvimento
-## amadeus-ai — 🟨 em desenvolvimento
-## amadeus-app (interface) — ⬜
-## Templates, plugins, instalador — ⬜
+## amadeus-render — composição e efeitos
+| Funcionalidade | Estado |
+|---|---|
+| Compositor: tracks, transformações, recorte, 13 modos de mesclagem, fades | 🟩 |
+| Camadas de ajuste, sequências aninhadas, multicâmera | 🟩 |
+| Texto: fontes do sistema e importadas (TTF/OTF), contorno, sombra, brilho, gradiente, fundo, quebra de linha | 🟩 |
+| 11 animações de texto + destaque de palavra (karaokê) | 🟩 |
+| 19 transições (dissolve, wipe, iris, push, zoom, spin, glitch, cubo 3D, flip 3D…) | 🟩 |
+| 62 efeitos (desfoque, luz, estilizar, distorção, partículas, chroma key, máscaras, cor) | 🟩 |
+| Correção de cor, lift/gamma/gain, curvas, HSL, LUT .cube (trilinear/tetraédrica) | 🟩 |
+| Scopes: histograma, waveform, parade RGB, vectorscope | 🟩 (motor) · ⬜ (painel) |
+| 12 presets de efeitos + 6 looks | 🟩 |
+| Renderização na GPU | ⬜ (hoje: CPU multithread com rayon) |
+
+## amadeus-audio
+| Funcionalidade | Estado |
+|---|---|
+| Mixer com amostra exata: volume/pan/fades/keyframes, mute/solo, crossfade, aninhadas | 🟩 |
+| 20 efeitos (EQ, compressor, limiter, gate, expander, de-esser, reverb, delay, chorus, flanger, phaser, distorção, bitcrusher, pitch shift, estéreo, bass boost, rumble, redução de ruído, voice enhance) | 🟩 |
+| Time stretch WSOLA (velocidade sem mudar o tom) | 🟩 |
+| LUFS (BS.1770), true peak, silêncios, BPM/batidas, ducking automático | 🟩 |
+| Reprodução no dispositivo (WASAPI via cpal) com relógio compensado, shuttle J/K/L | 🟩 |
+| VST3 | ⬜ |
+
+## amadeus-export
+| Funcionalidade | Estado |
+|---|---|
+| MP4/MOV/MKV/WebM com H.264, HEVC, AV1, ProRes, VP9 (NVENC primeiro, CPU como reserva) | 🟩 |
+| GIF, sequências PNG/JPG, WAV/MP3/AAC/FLAC/Opus | 🟩 |
+| 15 presets (YouTube, TikTok/Reels/Shorts, Instagram, X, ProRes, arquivo…) + estimativa de tamanho | 🟩 |
+| Fila de renderização em segundo plano com cancelamento, ETA e fps | 🟩 |
+| Legendas SRT/VTT/ASS (ler e escrever) | 🟩 (motor) · 🟨 (importar no app) |
+| Exportação pelo app e pela linha de comando (`--export`) | ✅ testada com o projeto demo (1080p h264_nvenc + AAC) |
+| Two-pass | ⬜ (aceito, mas sempre passada única) |
+
+## amadeus-ai — Amadeus AI (local)
+| Funcionalidade | Estado |
+|---|---|
+| Jobs em segundo plano com progresso, cancelamento e cache em disco | 🟩 |
+| Detecção de hardware (GPU/VRAM/RAM) e escolha do modelo | 🟩 |
+| Transcrição com faster-whisper na GPU (sidecar Python), palavras com tempo | 🟩 (testado com áudio real) |
+| Silêncios, cenas, movimento, batidas, momentos, palavras de preenchimento, repetições, takes ruins | 🟩 |
+| Estabilização, rastreamento, reenquadramento automático (9:16, 1:1, 4:5) | 🟩 (quadros sintéticos) · ⬜ (validação em vídeo real) |
+| Separação voz/música (Demucs na GPU) | 🟩 |
+| Smart cut, legendas (6 estilos), punch-ins, música na batida, ducking, short, montagem, look | 🟩 |
+| Auto Editor (pipeline completo → nova sequência editável) | 🟩 |
+| Assistente: regras PT/EN (32 frases testadas) + Ollama opcional | 🟩 · Ollama sem modelo instalado |
+| Painel no app (plano → executar como 1 passo de desfazer) | 🟦 (plano verificado na interface; execução real ainda não rodada pela interface) |
+| Whisper em Rust puro (candle) | ⬜ |
+
+## amadeus-app — interface
+| Funcionalidade | Estado |
+|---|---|
+| Janela com painéis encaixáveis (Mídia, Efeitos, Preview, Timeline, Inspector, Amadeus AI, Exportar, Mixer, Histórico) | ✅ |
+| Importar arquivos/pastas (arrastar do Windows, diálogo), bins, busca, filtros | 🟦 |
+| Timeline: ferramentas, trims, lâmina, marcadores, zoom, miniaturas, waveforms | ✅ (visual) · 🟦 (interação) |
+| Preview renderizado em segundo plano, arrastar para mover | ✅ |
+| Inspector com keyframes, texto, efeitos, curvas | ✅ (visual) |
+| Atalhos, paleta de comandos (Ctrl+K), histórico, autosave e recuperação | 🟦 |
+| Modo `--snapshot` (captura da janela para testes) e `--demo` | ✅ |
+| Painéis de Cor (rodas/curvas) e Scopes dedicados | ⬜ |
+
+## Ainda não iniciado
+Templates (biblioteca), sistema de plugins, painel de legendas, motion tracking na interface, instalador, ícone final, manual, atualizações.

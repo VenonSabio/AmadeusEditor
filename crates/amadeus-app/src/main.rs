@@ -37,6 +37,46 @@ fn icon() -> egui::IconData {
     egui::IconData { rgba, width: n, height: n }
 }
 
+fn cli_ai(args: &[String], i: usize, pool: &std::sync::Arc<amadeus_media::MediaPool>) -> anyhow::Result<()> {
+    let text = args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--ai-run precisa do pedido"))?;
+    let mut doc = amadeus_core::Document::default();
+    for (k, a) in args.iter().enumerate() {
+        if a == "--import" {
+            if let Some(p) = args.get(k + 1) {
+                let m = amadeus_media::probe(p)?;
+                let t = doc.project.seq().duration();
+                let id = doc.project.add_media(m);
+                doc.project.insert_media(&id, t, None, amadeus_core::PlaceMode::Overwrite);
+            }
+        }
+    }
+    let plan = amadeus_ai::interpret(text, &doc.project, amadeus_ai::Interpreter::Rules);
+    eprintln!("{}", plan.summary());
+    if plan.steps.is_empty() {
+        anyhow::bail!("nenhuma ação reconhecida");
+    }
+    let t0 = std::time::Instant::now();
+    let ctx = amadeus_ai::JobCtx::new();
+    let (set, warnings) = amadeus_ai::analyze_project(pool, &doc.project, plan.needs(), &[], &amadeus_ai::AnalyzeOptions::default(), &ctx)?;
+    for w in &warnings {
+        eprintln!("aviso: {w}");
+    }
+    eprintln!("análise: {:.1} s", t0.elapsed().as_secs_f64());
+    let before = doc.project.seq().duration();
+    let actions = plan.actions();
+    let lines = doc.try_edit("Amadeus AI", |p| amadeus_ai::execute(p, &actions, &set))?;
+    for l in lines {
+        eprintln!("  {l}");
+    }
+    doc.project.seq().check().map_err(|e| anyhow::anyhow!("sequencia invalida: {e}"))?;
+    eprintln!("duração {:.2} s -> {:.2} s; clipes: {}", before, doc.project.seq().duration(), doc.project.seq().all_clips().count());
+    if let Some(out) = args.iter().position(|a| a == "--save").and_then(|k| args.get(k + 1)) {
+        let p = doc.save_as(std::path::Path::new(out))?;
+        eprintln!("salvo em {}", p.display());
+    }
+    Ok(())
+}
+
 fn cli_export(args: &[String], i: usize, pool: &std::sync::Arc<amadeus_media::MediaPool>) -> anyhow::Result<()> {
     let out = std::path::PathBuf::from(args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--export precisa de um arquivo de saída"))?);
     let project = if args.iter().any(|a| a == "--demo") {
@@ -83,6 +123,16 @@ fn main() -> eframe::Result {
     let open = std::env::args().nth(1).map(std::path::PathBuf::from);
     let pool = amadeus_media::MediaPool::shared();
     let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--ai-run") {
+        // headless AI: amadeus --import video.mp4 --ai-run "remova as pausas e adicione legendas" --save out.amadeus
+        std::process::exit(match cli_ai(&args, i, &pool) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("erro: {e:#}");
+                1
+            }
+        });
+    }
     if let Some(i) = args.iter().position(|a| a == "--export") {
         // headless render: amadeus [projeto.amadeus | --demo] --export saida.mp4 [--preset N]
         std::process::exit(match cli_export(&args, i, &pool) {

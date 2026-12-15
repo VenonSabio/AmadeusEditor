@@ -938,6 +938,14 @@ impl Project {
         let Some(m) = self.media.get(media_id).cloned() else { return vec![] };
         let dur = m.default_clip_duration();
         let seq = self.seq_mut();
+        // first video into an empty sequence: adopt its format (like "new sequence from clip")
+        if m.kind == MediaKind::Video && m.width > 0 && m.height > 0 && seq.tracks.iter().all(|t| t.clips.is_empty()) {
+            seq.width = m.width + (m.width & 1);
+            seq.height = m.height + (m.height & 1);
+            if m.fps > 1.0 && m.fps < 241.0 {
+                seq.fps = m.fps;
+            }
+        }
         let mut ids = vec![];
         let link = if m.has_video && m.has_audio { Some(new_id("l")) } else { None };
         let name = if m.name.is_empty() { m.path.clone() } else { m.name.clone() };
@@ -1061,6 +1069,20 @@ mod tests {
         }
         s.tracks[0].sort();
         s
+    }
+
+    #[test]
+    fn first_video_sets_sequence_format() {
+        let mut p = Project::new("p", 1920, 1080, 30.0);
+        let v = MediaItem { kind: MediaKind::Video, duration: 5.0, width: 1080, height: 1920, fps: 60.0, has_video: true, has_audio: true, ..Default::default() };
+        let id = p.add_media(v.clone());
+        p.insert_media(&id, 0.0, None, PlaceMode::Overwrite);
+        assert_eq!((p.seq().width, p.seq().height, p.seq().fps), (1080, 1920, 60.0));
+        // a second, different clip does not change it again
+        let id2 = p.add_media(MediaItem { width: 640, height: 480, fps: 25.0, ..v });
+        p.insert_media(&id2, 5.0, None, PlaceMode::Overwrite);
+        assert_eq!((p.seq().width, p.seq().height), (1080, 1920));
+        p.seq().check().unwrap();
     }
 
     #[test]

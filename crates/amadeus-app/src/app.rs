@@ -513,6 +513,24 @@ impl AmadeusApp {
                 let _ = app.dock.set_active_tab(path);
             }
         }
+        // --import <file>: probe + put on the timeline (used for scripted checks)
+        for (i, a) in args.iter().enumerate() {
+            if a == "--import" {
+                if let Some(path) = args.get(i + 1) {
+                    match amadeus_media::probe(path) {
+                        Ok(m) => {
+                            let t = app.sh.doc.project.seq().duration();
+                            app.sh.doc.edit("Importar", |p| {
+                                let id = p.add_media(m);
+                                p.insert_media(&id, t, None, amadeus_core::PlaceMode::Overwrite);
+                            });
+                            app.sh.fit_timeline = true;
+                        }
+                        Err(e) => eprintln!("import {path}: {e}"),
+                    }
+                }
+            }
+        }
         if let Some(text) = arg_after("--ask") {
             app.sh.ai.prefill(&text);
         }
@@ -528,6 +546,9 @@ impl AmadeusApp {
             }
         } else if let Some(p) = open.filter(|p| p.extension().map(|e| e == "amadeus").unwrap_or(false)) {
             app.sh.open_project(&p);
+        }
+        if let Some(t) = arg_after("--at").and_then(|s| s.parse::<f64>().ok()) {
+            app.sh.st.playhead = t;
         }
         app
     }
