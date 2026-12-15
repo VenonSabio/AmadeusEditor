@@ -1,6 +1,22 @@
 [package]
 name = "amadeus-render"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: compositor, effects, transitions, text, colour, LUTs, scopes"
 
 [dependencies]
+amadeus-core = { path = "../amadeus-core" }
+amadeus-media = { path = "../amadeus-media" }
+anyhow.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# --- compositor / text / transitions deps below this line ---
+
+# --- effects / colour / scopes deps below this line ---
+
+[dev-dependencies]
+tempfile = "3"
