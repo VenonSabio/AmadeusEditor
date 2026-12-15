@@ -28,6 +28,8 @@ pub struct AudioDecoder {
     pub info: AudioInfo,
     /// source time of the next sample the decoder will produce (sequential reads)
     cursor: f64,
+    /// decoder timestamps minus presentation time (MP4 edit list: AAC priming)
+    shift: f64,
 }
 
 fn open_format(path: &str) -> Result<(Box<dyn FormatReader>, Hint)> {
@@ -67,22 +69,37 @@ impl AudioDecoder {
         };
         let codec = symphonia::default::get_codecs().get_codec(cp.codec).map(|d| d.short_name.to_string()).unwrap_or_default();
         let track_id = track.id;
-        Ok(AudioDecoder { format, decoder, track_id, time_base: cp.time_base, info: AudioInfo { sample_rate, channels, duration, codec }, cursor: 0.0 })
+        // Symphonia ignores MP4 edit lists, so encoder priming (1024 samples
+        // for AAC) would delay the sound; apply the first audio edit ourselves.
+        let shift = mp4_edit_shift(path).unwrap_or(0.0);
+        let duration = (duration - shift).max(0.0);
+        Ok(AudioDecoder {
+            format,
+            decoder,
+            track_id,
+            time_base: cp.time_base,
+            info: AudioInfo { sample_rate, channels, duration, codec },
+            cursor: 0.0,
+            shift,
+        })
     }
 
+    /// Presentation time (seconds) of a packet timestamp.
     fn ts_to_secs(&self, ts: u64) -> f64 {
-        match self.time_base {
+        let t = match self.time_base {
             Some(tb) => {
                 let t = tb.calc_time(ts);
                 t.seconds as f64 + t.frac
             }
             None => ts as f64 / self.info.sample_rate as f64,
-        }
+        };
+        t - self.shift
     }
 
     fn seek(&mut self, t: f64) -> Result<()> {
         let t = t.max(0.0);
-        let time = Time::new(t.floor() as u64, t.fract());
+        let td = (t + self.shift).max(0.0);
+        let time = Time::new(td.floor() as u64, td.fract());
         match self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) }) {
             Ok(_) => {}
             Err(SymErr::SeekError(_)) | Err(SymErr::IoError(_)) => {
@@ -163,6 +180,100 @@ impl AudioDecoder {
         }
         Ok(out)
     }
+}
+
+/// Seconds to drop from the start of the first audio track of an
+/// MP4/MOV/M4A file according to its edit list (media_time of the first
+/// real edit minus leading empty edits). None for other files.
+pub(crate) fn mp4_edit_shift(path: &str) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    // (type, payload start, end)
+    fn children(f: &mut File, start: u64, end: u64) -> Vec<([u8; 4], u64, u64)> {
+        let mut out = vec![];
+        let mut pos = start;
+        while pos + 8 <= end {
+            let mut h = [0u8; 8];
+            if f.seek(SeekFrom::Start(pos)).is_err() || f.read_exact(&mut h).is_err() {
+                break;
+            }
+            let mut size = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+            let ty = [h[4], h[5], h[6], h[7]];
+            let mut hl = 8;
+            if size == 1 {
+                let mut b = [0u8; 8];
+                if f.read_exact(&mut b).is_err() {
+                    break;
+                }
+                size = u64::from_be_bytes(b);
+                hl = 16;
+            } else if size == 0 {
+                size = end - pos;
+            }
+            if size < hl || pos + size > end {
+                break;
+            }
+            out.push((ty, pos + hl, pos + size));
+            pos += size;
+        }
+        out
+    }
+    fn read_at(f: &mut File, pos: u64, n: usize) -> Option<Vec<u8>> {
+        let mut b = vec![0u8; n];
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        f.read_exact(&mut b).ok()?;
+        Some(b)
+    }
+    fn be32(b: &[u8]) -> u32 {
+        u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    }
+    fn be64(b: &[u8]) -> u64 {
+        u64::from_be_bytes(b[..8].try_into().unwrap())
+    }
+    fn timescale(f: &mut File, payload: u64) -> Option<u32> {
+        let v = read_at(f, payload, 1)?[0];
+        let off = if v == 1 { 20 } else { 12 };
+        Some(be32(&read_at(f, payload + off, 4)?))
+    }
+    let top = children(&mut f, 0, len);
+    if !top.first().map(|b| matches!(&b.0, b"ftyp" | b"moov" | b"free" | b"wide" | b"mdat" | b"skip")).unwrap_or(false) {
+        return None;
+    }
+    let moov = top.iter().find(|b| &b.0 == b"moov")?;
+    let kids = children(&mut f, moov.1, moov.2);
+    let movie_ts = kids.iter().find(|b| &b.0 == b"mvhd").and_then(|b| timescale(&mut f, b.1))?;
+    for trak in kids.iter().filter(|b| &b.0 == b"trak") {
+        let tk = children(&mut f, trak.1, trak.2);
+        let Some(mdia) = tk.iter().find(|b| &b.0 == b"mdia") else { continue };
+        let md = children(&mut f, mdia.1, mdia.2);
+        let is_audio = md.iter().find(|b| &b.0 == b"hdlr").and_then(|b| read_at(&mut f, b.1 + 8, 4)).map(|t| t == b"soun").unwrap_or(false);
+        if !is_audio {
+            continue;
+        }
+        let media_ts = md.iter().find(|b| &b.0 == b"mdhd").and_then(|b| timescale(&mut f, b.1))?;
+        let Some(edts) = tk.iter().find(|b| &b.0 == b"edts") else { return Some(0.0) };
+        let Some(elst) = children(&mut f, edts.1, edts.2).into_iter().find(|b| &b.0 == b"elst") else { return Some(0.0) };
+        let body = read_at(&mut f, elst.1, (elst.2 - elst.1).min(1 << 16) as usize)?;
+        let v1 = body[0] == 1;
+        let count = be32(&body[4..]) as usize;
+        let esz = if v1 { 20 } else { 12 };
+        let mut empty = 0u64;
+        for i in 0..count {
+            let e = &body.get(8 + i * esz..8 + (i + 1) * esz)?;
+            let (dur, mt) = if v1 { (be64(e), be64(&e[8..]) as i64) } else { (be32(e) as u64, be32(&e[4..]) as i32 as i64) };
+            if mt == -1 {
+                empty += dur;
+                continue;
+            }
+            if media_ts == 0 || movie_ts == 0 {
+                return None;
+            }
+            return Some(mt as f64 / media_ts as f64 - empty as f64 / movie_ts as f64);
+        }
+        return Some(0.0);
+    }
+    None
 }
 
 /// Any channel layout to stereo (ITU style downmix for 5.1).

@@ -15,7 +15,6 @@ ffmpeg = ["dep:ffmpeg-next"]
 amadeus-core = { path = "../amadeus-core" }
 anyhow.workspace = true
 parking_lot.workspace = true
-rayon.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

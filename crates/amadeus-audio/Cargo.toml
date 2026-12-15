@@ -1,6 +1,20 @@
 [package]
 name = "amadeus-audio"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: audio mixer, DSP effects, time-stretch, analysis and real-time playback"
 
 [dependencies]
+amadeus-core = { path = "../amadeus-core" }
+amadeus-media = { path = "../amadeus-media" }
+anyhow.workspace = true
+parking_lot.workspace = true
+log.workspace = true
+realfft = "3.5"
+cpal = "0.16"
+rtrb = "0.3"
+
+[dev-dependencies]
+hound = "3"
+tempfile = "3"

@@ -15,6 +15,8 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # --- compositor / text / transitions deps below this line ---
+cosmic-text = "0.19"
+tiny-skia = "0.11"
 
 # --- effects / colour / scopes deps below this line ---
 

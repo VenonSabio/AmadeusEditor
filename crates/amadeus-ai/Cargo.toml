@@ -1,6 +1,19 @@
 [package]
 name = "amadeus-ai"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: AI tools (transcription, analysis, vision, separation, auto-edit, assistant)"
 
 [dependencies]
+amadeus-core = { path = "../amadeus-core" }
+amadeus-media = { path = "../amadeus-media" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+log.workspace = true
+rustfft = "6"
+
+[dev-dependencies]
+tempfile = "3"

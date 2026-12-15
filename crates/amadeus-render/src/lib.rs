@@ -8,3 +8,10 @@ pub mod transitions;
 
 pub use image::Image;
 pub use registry::{effect_def, new_effect, registry, transition_def, EffectDef, FxContext, ParamDef, ParamKind, TransitionDef};
+pub mod blur_util;
+pub mod text;
+pub mod color;
+pub mod lut;
+pub mod scopes;
+pub mod compositor;
+pub use compositor::Compositor;

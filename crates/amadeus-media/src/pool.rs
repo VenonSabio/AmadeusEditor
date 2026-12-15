@@ -18,6 +18,10 @@ use crate::image_src;
 use crate::waveform::Peaks;
 
 pub const AUDIO_BLOCK_SECS: f64 = 2.0;
+/// decoder slot used by the preview / scrubbing
+const SLOT_PREVIEW: usize = 0;
+/// decoder slot used by sequential readers (export)
+const SLOT_SEQUENTIAL: usize = 1;
 const AUDIO_PAD_SECS: f64 = 0.01;
 
 #[derive(Clone, Debug)]
@@ -149,7 +153,20 @@ impl MediaPool {
 
     /// Frame of a media item at source time t, fitted inside `max` (None = full size).
     /// Returns None when the file cannot be decoded (offline/unsupported).
+    /// Uses the preview decoder slot (random access, scrubbing).
     pub fn video_frame(&self, m: &MediaItem, t: f64, max: Option<(u32, u32)>) -> Option<Arc<VideoFrame>> {
+        self.frame_from_slot(m, t, max, SLOT_PREVIEW)
+    }
+
+    /// Same as [`video_frame`](Self::video_frame) but on a separate decoder
+    /// slot meant for sequential reads (export, proxies, playback-ahead), so
+    /// an export running next to the preview does not make both seek on
+    /// every frame. Shares the frame cache.
+    pub fn video_frame_seq(&self, m: &MediaItem, t: f64, max: Option<(u32, u32)>) -> Option<Arc<VideoFrame>> {
+        self.frame_from_slot(m, t, max, SLOT_SEQUENTIAL)
+    }
+
+    fn frame_from_slot(&self, m: &MediaItem, t: f64, max: Option<(u32, u32)>, slot: usize) -> Option<Arc<VideoFrame>> {
         let path = self.source_path(m);
         if self.video_failed.lock().contains(&path) {
             return None;
@@ -173,27 +190,30 @@ impl MediaPool {
                     }
                 }
             }
-            MediaKind::Video => self.decode_video(m, &path, t, max),
+            MediaKind::Video => self.decode_video(m, &path, t, max, slot),
             MediaKind::Audio => None,
         }
     }
 
     #[cfg(feature = "ffmpeg")]
-    fn decode_video(&self, m: &MediaItem, path: &str, t: f64, max: Option<(u32, u32)>) -> Option<Arc<VideoFrame>> {
+    fn decode_video(&self, m: &MediaItem, path: &str, t: f64, max: Option<(u32, u32)>, slot: usize) -> Option<Arc<VideoFrame>> {
         let (tw, th) = VideoFrame::fit_size(m.width.max(1), m.height.max(1), max);
         let fi = frame_index(t, m.fps);
         let key = (path.to_string(), fi, tw, th);
         if let Some(f) = self.frames.lock().get(&key) {
             return Some(f);
         }
-        // one decoder per (file, size); a second slot lets export and preview
-        // decode the same file without fighting over seeks
-        let slot = 0usize;
+        // one decoder per (file, size, slot). Lock order: map -> (released) -> decoder;
+        // the map lock is never held while decoding.
         let dec = {
             let mut map = self.video_decoders.lock();
             map.entry((path.to_string(), tw, th, slot)).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
         };
         let mut guard = dec.lock();
+        // another thread may have decoded this frame while we waited
+        if let Some(f) = self.frames.lock().get(&key) {
+            return Some(f);
+        }
         if guard.is_none() {
             let hw = self.cfg.lock().hw_decode;
             match crate::ffmpeg::VideoDecoder::open(path, tw, th, hw) {
@@ -214,13 +234,15 @@ impl MediaPool {
             }
             Err(e) => {
                 log::warn!("decode {path} @ {t}: {e}");
+                // drop the decoder: the next request reopens it from a clean state
+                *guard = None;
                 None
             }
         }
     }
 
     #[cfg(not(feature = "ffmpeg"))]
-    fn decode_video(&self, _m: &MediaItem, _path: &str, _t: f64, _max: Option<(u32, u32)>) -> Option<Arc<VideoFrame>> {
+    fn decode_video(&self, _m: &MediaItem, _path: &str, _t: f64, _max: Option<(u32, u32)>, _slot: usize) -> Option<Arc<VideoFrame>> {
         let _ = frame_index;
         None
     }
