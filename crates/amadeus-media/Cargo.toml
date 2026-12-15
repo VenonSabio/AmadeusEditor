@@ -1,0 +1,31 @@
+[package]
+name = "amadeus-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: media probing, decoding (FFmpeg / native), caches, thumbnails, waveforms"
+
+[features]
+default = []
+# Full codec support through FFmpeg (libav*). Needs FFMPEG_DIR pointing at a
+# shared FFmpeg build with include/ and lib/, and LIBCLANG_PATH for bindgen.
+ffmpeg = ["dep:ffmpeg-next"]
+
+[dependencies]
+amadeus-core = { path = "../amadeus-core" }
+anyhow.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif", "tga", "ico", "qoi", "hdr", "exr"] }
+resvg = "0.45"
+symphonia = { version = "0.5", features = ["all"] }
+lru = "0.12"
+blake3 = "1"
+ffmpeg-next = { version = "8", optional = true }
+
+[dev-dependencies]
+hound = "3"
+tempfile = "3"

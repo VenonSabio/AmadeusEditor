@@ -1,0 +1,4 @@
+target/
+target-*/
+third_party/
+*.versions/

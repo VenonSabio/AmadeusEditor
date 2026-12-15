@@ -1,0 +1,18 @@
+[package]
+name = "amadeus-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Amadeus Editor: project model, keyframes, editing operations, undo, persistence"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+lz4_flex = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"
