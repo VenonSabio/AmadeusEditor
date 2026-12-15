@@ -94,6 +94,10 @@ _Atualizado: 2026-12-15_
 | Atalhos, paleta de comandos (Ctrl+K), histórico, autosave e recuperação | 🟦 |
 | Modo `--snapshot` (captura da janela para testes) e `--demo` | ✅ |
 | Painéis de Cor (rodas/curvas) e Scopes dedicados | ⬜ |
+| Biblioteca de templates: 29 templates editáveis em 6 categorias (YouTube, Gaming, Shorts 9:16, Cinematográfico, Marketing, Motion Graphics), campos editáveis, prévia renderizada | ✅ testado (todos inserem, renderizam e passam na checagem da sequência) |
+| Salvar seleção como template, importar/exportar `.amtpl` | ✅ testado (ida e volta por arquivo) · 🟦 interação na interface |
+| IA sem janela: `--import vídeo --ai-run "pedido" --save` | ✅ testado em vídeo real de 2:30 (190 legendas + cortes em 33 s) |
+| Exportação em release: demo 1080p30 a 31,5 fps (NVENC) | ✅ medido |
 
 ## Ainda não iniciado
-Templates (biblioteca), sistema de plugins, painel de legendas, motion tracking na interface, instalador, ícone final, manual, atualizações.
+Sistema de plugins, painel de legendas, motion tracking na interface, instalador, ícone final, manual, atualizações.

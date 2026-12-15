@@ -53,6 +53,7 @@ pub struct Shared {
     player_rev: u64,
     pub ai: crate::ai_panel::AiState,
     pub export: crate::export_panel::ExportState,
+    pub templates: crate::templates_panel::TemplatesState,
 }
 
 impl Shared {
@@ -302,6 +303,7 @@ pub enum Tab {
     Mixer,
     Ai,
     Export,
+    Templates,
 }
 
 impl Tab {
@@ -316,6 +318,7 @@ impl Tab {
             Tab::Mixer => "Mixer",
             Tab::Ai => "Amadeus AI",
             Tab::Export => "Exportar",
+            Tab::Templates => "Templates",
         }
     }
 }
@@ -347,6 +350,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Mixer => crate::mixer_panel::show(ui, self.sh),
             Tab::Ai => crate::ai_panel::show(ui, self.sh),
             Tab::Export => crate::export_panel::show(ui, self.sh),
+            Tab::Templates => crate::templates_panel::show(ui, self.sh),
         }
     }
     fn is_closeable(&self, _tab: &Tab) -> bool {
@@ -377,7 +381,7 @@ pub fn default_layout() -> DockState<Tab> {
     let tree = dock.main_surface_mut();
     let [top, bottom] = tree.split_below(NodeIndex::root(), 0.56, vec![Tab::Timeline]);
     // old node keeps `fraction` of the area: Media | Preview | Inspector
-    let [preview, _media] = tree.split_left(top, 0.20, vec![Tab::Media, Tab::Effects]);
+    let [preview, _media] = tree.split_left(top, 0.20, vec![Tab::Media, Tab::Effects, Tab::Templates]);
     let _ = tree.split_right(preview, 0.74, vec![Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History]);
     let _ = bottom;
     dock
@@ -481,6 +485,7 @@ impl AmadeusApp {
             player_rev: 0,
             ai: Default::default(),
             export: Default::default(),
+            templates: Default::default(),
         };
         let mut app = AmadeusApp { sh, dock: default_layout(), show_about: false, recoveries: amadeus_core::Document::pending_recoveries(), ui_scale, snapshot: None };
         let args: Vec<String> = std::env::args().collect();
@@ -505,6 +510,7 @@ impl AmadeusApp {
                 "ai" => Some(Tab::Ai),
                 "mixer" => Some(Tab::Mixer),
                 "export" => Some(Tab::Export),
+                "templates" => Some(Tab::Templates),
                 "effects" => Some(Tab::Effects),
                 "history" => Some(Tab::History),
                 _ => None,
@@ -821,7 +827,7 @@ impl AmadeusApp {
                 }
             });
             ui.menu_button("Janela", |ui| {
-                for t in [Tab::Media, Tab::Effects, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History] {
+                for t in [Tab::Media, Tab::Effects, Tab::Templates, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History] {
                     let open = self.dock.find_tab(&t).is_some();
                     if ui.selectable_label(open, t.title()).clicked() {
                         if let Some(loc) = self.dock.find_tab(&t) {

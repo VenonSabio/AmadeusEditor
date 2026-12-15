@@ -586,7 +586,7 @@ fn draw_clip(p: &egui::Painter, sh: &mut Shared, geo: &Geo, row: &Row, tr: &Trac
         if let Some(m) = c.media_id.as_ref().and_then(|id| sh.doc.project.media.get(id)).cloned() {
             let th = r.height() - 18.0;
             if let Some(tex) = sh.thumbs.get(p.ctx(), &sh.pool, &m, c.source_time(c.start), th as u32) {
-                let size = tex.size_vec2();
+                let size = tex.resolution_vec2();
                 let w = (th * size.x / size.y.max(1.0)).min(r.width() - 4.0);
                 let tr_rect = Rect::from_min_size(Pos2::new(r.left() + 2.0, r.top() + 16.0), Vec2::new(w, th));
                 p.image(tex.id(), tr_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);

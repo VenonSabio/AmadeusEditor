@@ -17,6 +17,8 @@ mod preview;
 mod render_bridge;
 mod state;
 mod subtitles_io;
+mod templates;
+mod templates_panel;
 mod theme;
 mod thumbs;
 mod timeline;
