@@ -54,6 +54,28 @@ pub struct Shared {
     pub ai: crate::ai_panel::AiState,
     pub export: crate::export_panel::ExportState,
     pub templates: crate::templates_panel::TemplatesState,
+    pub compress: crate::compress_panel::CompressState,
+    /// screen area of the Compress tab (files dropped there go to its list)
+    pub compress_rect: Option<egui::Rect>,
+    /// commands asked by panels (run by the app after the dock)
+    pub ui_cmds: Vec<&'static str>,
+    pub focus_tab: Option<Tab>,
+    pub open_recent: Option<PathBuf>,
+}
+
+/// Recently opened/saved projects (newest first).
+pub fn recent_projects() -> Vec<PathBuf> {
+    let f = amadeus_core::document::app_data_dir().join("recent.txt");
+    std::fs::read_to_string(f).unwrap_or_default().lines().map(PathBuf::from).filter(|p| p.exists()).take(8).collect()
+}
+
+pub fn add_recent(path: &std::path::Path) {
+    let mut v = recent_projects();
+    v.retain(|p| p != path);
+    v.insert(0, path.to_path_buf());
+    let dir = amadeus_core::document::app_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("recent.txt"), v.iter().take(8).map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
 }
 
 impl Shared {
@@ -214,6 +236,7 @@ impl Shared {
                 for f in self.doc.project.fonts.clone() {
                     self.register_font(&f);
                 }
+                add_recent(path);
                 self.status(if missing > 0 { format!("Projeto aberto — {missing} mídia(s) offline: use Arquivo → Reconectar") } else { "Projeto aberto".into() });
             }
             Err(e) => self.status(format!("Erro ao abrir: {e}")),
@@ -225,7 +248,10 @@ impl Shared {
             let name = format!("{}.amadeus", self.doc.project.name);
             if let Some(p) = rfd::FileDialog::new().set_title("Salvar projeto").set_file_name(name).add_filter("Projeto Amadeus", &["amadeus"]).save_file() {
                 match self.doc.save_as(&p) {
-                    Ok(p) => self.status(format!("Salvo em {}", p.display())),
+                    Ok(p) => {
+                        add_recent(&p);
+                        self.status(format!("Salvo em {}", p.display()))
+                    }
                     Err(e) => self.status(format!("Erro ao salvar: {e}")),
                 }
             }
@@ -304,21 +330,23 @@ pub enum Tab {
     Ai,
     Export,
     Templates,
+    Compress,
 }
 
 impl Tab {
     fn title(self) -> &'static str {
         match self {
-            Tab::Media => "Mídia",
-            Tab::Effects => "Efeitos",
-            Tab::Preview => "Preview",
-            Tab::Timeline => "Timeline",
-            Tab::Inspector => "Inspector",
-            Tab::History => "Histórico",
-            Tab::Mixer => "Mixer",
-            Tab::Ai => "Amadeus AI",
-            Tab::Export => "Exportar",
-            Tab::Templates => "Templates",
+            Tab::Media => "🎞 Mídia",
+            Tab::Effects => "✨ Efeitos",
+            Tab::Preview => "▶ Preview",
+            Tab::Timeline => "☰ Timeline",
+            Tab::Inspector => "🔧 Inspector",
+            Tab::History => "🕘 Histórico",
+            Tab::Mixer => "🎚 Mixer",
+            Tab::Ai => "◆ Amadeus AI",
+            Tab::Export => "⬆ Exportar",
+            Tab::Templates => "▦ Templates",
+            Tab::Compress => "🗜 Comprimir",
         }
     }
 }
@@ -351,6 +379,10 @@ impl TabViewer for Viewer<'_> {
             Tab::Ai => crate::ai_panel::show(ui, self.sh),
             Tab::Export => crate::export_panel::show(ui, self.sh),
             Tab::Templates => crate::templates_panel::show(ui, self.sh),
+            Tab::Compress => {
+                self.sh.compress_rect = Some(ui.max_rect());
+                crate::compress_panel::show(ui, self.sh)
+            }
         }
     }
     fn is_closeable(&self, _tab: &Tab) -> bool {
@@ -382,7 +414,7 @@ pub fn default_layout() -> DockState<Tab> {
     let [top, bottom] = tree.split_below(NodeIndex::root(), 0.56, vec![Tab::Timeline]);
     // old node keeps `fraction` of the area: Media | Preview | Inspector
     let [preview, _media] = tree.split_left(top, 0.20, vec![Tab::Media, Tab::Effects, Tab::Templates]);
-    let _ = tree.split_right(preview, 0.74, vec![Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History]);
+    let _ = tree.split_right(preview, 0.74, vec![Tab::Inspector, Tab::Ai, Tab::Export, Tab::Compress, Tab::Mixer, Tab::History]);
     let _ = bottom;
     dock
 }
@@ -397,8 +429,8 @@ pub struct Command {
 
 pub fn commands() -> Vec<Command> {
     vec![
-        Command { name: "Novo projeto", keys: "Ctrl+N", run: |a| a.new_project() },
-        Command { name: "Abrir projeto", keys: "Ctrl+O", run: |a| a.open_dialog() },
+        Command { name: "Novo projeto", keys: "Ctrl+N", run: |a| a.ask(Confirm::NewProject) },
+        Command { name: "Abrir projeto", keys: "Ctrl+O", run: |a| a.ask(Confirm::Open) },
         Command { name: "Salvar", keys: "Ctrl+S", run: |a| a.sh.save(false) },
         Command { name: "Salvar como", keys: "Ctrl+Shift+S", run: |a| a.sh.save(true) },
         Command { name: "Importar mídia", keys: "Ctrl+I", run: |a| a.sh.import_dialog(false) },
@@ -444,6 +476,14 @@ pub fn commands() -> Vec<Command> {
         Command { name: "Reconectar mídia (pasta)", keys: "", run: |a| a.relink_folder() },
         Command { name: "Consolidar mídia", keys: "", run: |a| a.consolidate() },
         Command { name: "Sobre o Amadeus Editor", keys: "F1", run: |a| a.show_about = true },
+        Command { name: "Comprimir vídeo", keys: "", run: |a| a.sh.focus_tab = Some(Tab::Compress) },
+        Command { name: "Amadeus AI", keys: "", run: |a| a.sh.focus_tab = Some(Tab::Ai) },
+        Command { name: "Exportar vídeo", keys: "Ctrl+E", run: |a| a.sh.focus_tab = Some(Tab::Export) },
+        Command { name: "Projeto de exemplo", keys: "", run: |a| {
+            a.sh.doc = Document::new(crate::demo::demo_project());
+            a.sh.st = EditorState::default();
+            a.sh.fit_timeline = true;
+        } },
     ]
 }
 
@@ -457,6 +497,18 @@ pub struct AmadeusApp {
     ui_scale: f32,
     /// `--snapshot <png>`: save the window once the preview settles, then exit
     snapshot: Option<(PathBuf, u32, Arc<std::sync::atomic::AtomicBool>)>,
+    /// question shown before leaving the app or the project
+    confirm: Option<Confirm>,
+    allow_close: bool,
+    /// `--bench`: scroll/zoom/scrub the timeline for N frames and print frame times
+    bench: Option<(u32, Vec<f64>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Confirm {
+    Quit,
+    NewProject,
+    Open,
 }
 
 impl AmadeusApp {
@@ -486,8 +538,13 @@ impl AmadeusApp {
             ai: Default::default(),
             export: Default::default(),
             templates: Default::default(),
+            compress: Default::default(),
+            compress_rect: None,
+            ui_cmds: vec![],
+            focus_tab: None,
+            open_recent: None,
         };
-        let mut app = AmadeusApp { sh, dock: default_layout(), show_about: false, recoveries: amadeus_core::Document::pending_recoveries(), ui_scale, snapshot: None };
+        let mut app = AmadeusApp { sh, dock: default_layout(), show_about: false, recoveries: amadeus_core::Document::pending_recoveries(), ui_scale, snapshot: None, confirm: None, allow_close: false, bench: std::env::args().any(|a| a == "--bench").then(|| (0, vec![])) };
         let args: Vec<String> = std::env::args().collect();
         let arg_after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
         if let Some(p) = arg_after("--snapshot") {
@@ -511,6 +568,7 @@ impl AmadeusApp {
                 "mixer" => Some(Tab::Mixer),
                 "export" => Some(Tab::Export),
                 "templates" => Some(Tab::Templates),
+                "compress" => Some(Tab::Compress),
                 "effects" => Some(Tab::Effects),
                 "history" => Some(Tab::History),
                 _ => None,
@@ -556,6 +614,11 @@ impl AmadeusApp {
         if let Some(t) = arg_after("--at").and_then(|s| s.parse::<f64>().ok()) {
             app.sh.st.playhead = t;
         }
+        if std::env::args().any(|a| a == "--ask-quit") {
+            // test hook: show the leave dialog as if the window was closed
+            app.sh.doc.dirty = true;
+            app.confirm = Some(Confirm::Quit);
+        }
         app
     }
 
@@ -582,6 +645,89 @@ impl AmadeusApp {
                 }
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
             });
+        }
+    }
+
+    /// Ask before leaving the app or the current project.
+    fn ask(&mut self, what: Confirm) {
+        let empty = !self.sh.doc.dirty && self.sh.doc.project.seq().tracks.iter().all(|t| t.clips.is_empty());
+        if what != Confirm::Quit && empty {
+            self.proceed(what);
+        } else {
+            self.confirm = Some(what);
+        }
+    }
+
+    fn proceed(&mut self, what: Confirm) {
+        match what {
+            Confirm::Quit => self.allow_close = true,
+            Confirm::NewProject => self.new_project(),
+            Confirm::Open => self.open_dialog(),
+        }
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(what) = self.confirm else { return };
+        let dirty = self.sh.doc.dirty;
+        let (title, verb) = match what {
+            Confirm::Quit => ("Sair do Amadeus Editor?", "Sair"),
+            Confirm::NewProject => ("Fechar este projeto e criar um novo?", "Criar novo"),
+            Confirm::Open => ("Fechar este projeto e abrir outro?", "Abrir outro"),
+        };
+        let mut choice: Option<u8> = None; // 0 cancel, 1 discard, 2 save
+        let busy_ai = self.sh.ai.is_busy();
+        let busy_export = self.sh.export.is_busy();
+        egui::Modal::new(egui::Id::new("confirm_leave")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(title).strong().size(17.0));
+            ui.add_space(6.0);
+            if dirty {
+                ui.label(RichText::new(format!("\"{}\" tem alterações que não foram salvas.", self.sh.doc.project.name)).color(theme::WARN));
+            } else {
+                ui.label(RichText::new("Todas as alterações estão salvas.").color(theme::TEXT_DIM));
+            }
+            if busy_ai {
+                ui.label(RichText::new("A Amadeus AI ainda está trabalhando — o trabalho será cancelado.").color(theme::WARN));
+            }
+            if busy_export && what == Confirm::Quit {
+                ui.label(RichText::new("Há uma exportação em andamento — ela será interrompida.").color(theme::WARN));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if dirty && ui.button(RichText::new(format!("💾 Salvar e {}", verb.to_lowercase())).strong()).clicked() {
+                    choice = Some(2);
+                }
+                let discard = if dirty { format!("{verb} sem salvar") } else { verb.to_string() };
+                let b = egui::Button::new(RichText::new(discard).color(egui::Color32::WHITE)).fill(if dirty { theme::DANGER } else { theme::ACCENT });
+                if ui.add(b).clicked() {
+                    choice = Some(1);
+                }
+                if ui.button("Cancelar").clicked() {
+                    choice = Some(0);
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            choice = Some(0);
+        }
+        match choice {
+            Some(0) => self.confirm = None,
+            Some(1) => {
+                self.confirm = None;
+                self.proceed(what);
+            }
+            Some(2) => {
+                self.sh.save(false);
+                self.confirm = None;
+                if !self.sh.doc.dirty {
+                    self.proceed(what);
+                }
+            }
+            _ => {}
+        }
+        if self.allow_close {
+            self.sh.ai.cancel_all();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -644,6 +790,7 @@ impl AmadeusApp {
             let cs = Modifiers::COMMAND | Modifiers::SHIFT;
             let table: &[(Modifiers, Key, &'static str)] = &[
                 (ctrl, Key::N, "Novo projeto"),
+                (ctrl, Key::E, "Exportar vídeo"),
                 (ctrl, Key::O, "Abrir projeto"),
                 (cs, Key::S, "Salvar como"),
                 (ctrl, Key::S, "Salvar"),
@@ -783,7 +930,8 @@ impl AmadeusApp {
                 });
                 ui.separator();
                 if ui.button("Sair").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.confirm = Some(Confirm::Quit);
+                    ui.close();
                 }
             });
             ui.menu_button("Editar", |ui| {
@@ -827,7 +975,7 @@ impl AmadeusApp {
                 }
             });
             ui.menu_button("Janela", |ui| {
-                for t in [Tab::Media, Tab::Effects, Tab::Templates, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Ai, Tab::Export, Tab::Mixer, Tab::History] {
+                for t in [Tab::Media, Tab::Effects, Tab::Templates, Tab::Preview, Tab::Timeline, Tab::Inspector, Tab::Ai, Tab::Export, Tab::Compress, Tab::Mixer, Tab::History] {
                     let open = self.dock.find_tab(&t).is_some();
                     if ui.selectable_label(open, t.title()).clicked() {
                         if let Some(loc) = self.dock.find_tab(&t) {
@@ -865,6 +1013,60 @@ impl AmadeusApp {
                 ui.label(RichText::new(format!("{}{}", name, if self.sh.doc.dirty { " •" } else { "" })).color(theme::TEXT_DIM));
             });
         });
+    }
+
+    /// Big, labelled buttons for the things people do most.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let mut run: Option<&'static str> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let b = |ui: &mut egui::Ui, icon: &str, label: &str, tip: &str| ui.add(egui::Button::new(RichText::new(format!("{icon} {label}"))).min_size(egui::vec2(0.0, 28.0))).on_hover_text(tip).clicked();
+            if b(ui, "📄", "Novo", "Novo projeto (Ctrl+N)") {
+                run = Some("Novo projeto");
+            }
+            if b(ui, "📂", "Abrir", "Abrir projeto (Ctrl+O)") {
+                run = Some("Abrir projeto");
+            }
+            if b(ui, "💾", "Salvar", "Salvar (Ctrl+S)") {
+                run = Some("Salvar");
+            }
+            ui.separator();
+            if b(ui, "➕", "Importar", "Importar vídeos, áudios, imagens, fontes, LUTs (Ctrl+I) — ou arraste do Windows") {
+                run = Some("Importar mídia");
+            }
+            ui.separator();
+            let can_undo = self.sh.doc.can_undo();
+            if ui.add_enabled(can_undo, egui::Button::new("↶").min_size(egui::vec2(30.0, 28.0))).on_hover_text(self.sh.doc.undo_label().map(|l| format!("Desfazer: {l} (Ctrl+Z)")).unwrap_or_else(|| "Desfazer (Ctrl+Z)".into())).clicked() {
+                run = Some("Desfazer");
+            }
+            if ui.add_enabled(self.sh.doc.can_redo(), egui::Button::new("↷").min_size(egui::vec2(30.0, 28.0))).on_hover_text("Refazer (Ctrl+Y)").clicked() {
+                run = Some("Refazer");
+            }
+            ui.separator();
+            if b(ui, "✂", "Dividir", "Corta os clipes no playhead (S)") {
+                run = Some("Dividir no playhead");
+            }
+            if b(ui, "🗑", "Excluir", "Apaga a seleção (Del) — Shift+Del fecha o buraco") {
+                run = Some("Excluir");
+            }
+            if b(ui, "T", "Texto", "Adiciona um título no playhead (T)") {
+                run = Some("Adicionar título");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("⬆ Exportar").strong().color(egui::Color32::WHITE)).fill(theme::ACCENT).min_size(egui::vec2(96.0, 28.0))).on_hover_text("Exportar o vídeo (Ctrl+E)").clicked() {
+                    run = Some("Exportar vídeo");
+                }
+                if b(ui, "🗜", "Comprimir", "Deixar um vídeo leve (estilo HandBrake)") {
+                    run = Some("Comprimir vídeo");
+                }
+                if ui.add(egui::Button::new(RichText::new("◆ Amadeus AI").color(theme::ACCENT)).min_size(egui::vec2(0.0, 28.0))).on_hover_text("Peça edições em português").clicked() {
+                    run = Some("Amadeus AI");
+                }
+            });
+        });
+        if let Some(c) = run {
+            self.run_command(c);
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1010,7 +1212,17 @@ impl AmadeusApp {
 
 impl eframe::App for AmadeusApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
         let ctx = ui.ctx().clone();
+        if let Some((n, _)) = &self.bench {
+            // a user scrubbing and zooming around a long timeline
+            let n = *n as f64;
+            let d = self.sh.doc.project.seq().duration().max(1.0);
+            self.sh.st.playhead = (n * 7.3) % d;
+            self.sh.st.px_per_sec = (2.0 + 60.0 * (0.5 + 0.5 * (n / 40.0).sin())) as f32;
+            self.sh.st.scroll_t = (self.sh.st.playhead - 10.0).max(0.0);
+            ctx.request_repaint();
+        }
         self.sh.thumbs.poll(&ctx);
         self.sh.poll_import();
         if self.sh.import.is_some() {
@@ -1019,12 +1231,32 @@ impl eframe::App for AmadeusApp {
         // files dropped from the OS
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
-            self.sh.import_paths(dropped);
+            let over_compress = match (self.sh.compress_rect, ctx.pointer_latest_pos()) {
+                (Some(r), Some(p)) => r.contains(p),
+                _ => false,
+            };
+            if over_compress {
+                let errs = self.sh.compress.add_files(dropped);
+                if !errs.is_empty() {
+                    self.sh.status(errs.join("; "));
+                }
+            } else {
+                self.sh.import_paths(dropped);
+            }
         }
-        self.shortcuts(&ctx);
+        self.sh.compress_rect = None;
+        // closing the window asks first (the --snapshot test mode closes by itself)
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.snapshot.is_none() && self.bench.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm::Quit);
+        }
+        if self.confirm.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.tick_playback(&ctx);
 
         egui::Panel::top("menu").show_inside(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 4))).show_inside(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show_inside(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
             let mut style = Style::from_egui(ui.style().as_ref());
@@ -1033,6 +1265,21 @@ impl eframe::App for AmadeusApp {
             DockArea::new(&mut self.dock).style(style).show_close_buttons(true).show_inside(ui, &mut viewer);
         });
 
+        for c in std::mem::take(&mut self.sh.ui_cmds) {
+            self.run_command(c);
+        }
+        if let Some(p) = self.sh.open_recent.take() {
+            self.sh.open_project(&p);
+            self.sh.fit_timeline = true;
+        }
+        if let Some(t) = self.sh.focus_tab.take() {
+            match self.dock.find_tab(&t) {
+                Some(path) => {
+                    let _ = self.dock.set_active_tab(path);
+                }
+                None => self.dock.push_to_focused_leaf(t),
+            }
+        }
         if self.sh.fit_timeline {
             self.sh.fit_timeline = false;
             let d = self.sh.doc.project.seq().duration().max(5.0);
@@ -1052,6 +1299,7 @@ impl eframe::App for AmadeusApp {
         self.about(&ctx);
         self.snapshot_tick(&ctx);
         self.recovery_prompt(&ctx);
+        self.confirm_dialog(&ctx);
 
         // autosave (crash recovery copy)
         let every = self.sh.doc.project.settings.autosave_secs.max(10) as u64;
@@ -1059,6 +1307,25 @@ impl eframe::App for AmadeusApp {
             self.sh.last_autosave = Instant::now();
             if let Err(e) = self.sh.doc.autosave() {
                 log::warn!("autosave: {e}");
+            }
+        }
+        if let Some((n, times)) = &mut self.bench {
+            *n += 1;
+            if *n > 30 {
+                times.push(frame_start.elapsed().as_secs_f64() * 1000.0);
+            }
+            if *n >= 330 {
+                let mut t = times.clone();
+                t.sort_by(|a, b| a.total_cmp(b));
+                let avg = t.iter().sum::<f64>() / t.len() as f64;
+                eprintln!("bench: {} frames, ui avg {:.2} ms, p95 {:.2} ms, max {:.2} ms", t.len(), avg, t[t.len() * 95 / 100], t[t.len() - 1]);
+                let mut pv = self.sh.preview.stats.clone();
+                pv.sort_by(|a, b| a.total_cmp(b));
+                if !pv.is_empty() {
+                    eprintln!("bench preview: {} frames shown, render avg {:.0} ms, p95 {:.0} ms, max {:.0} ms", pv.len(), pv.iter().sum::<f32>() / pv.len() as f32, pv[pv.len() * 95 / 100], pv[pv.len() - 1]);
+                }
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         let title = format!("{} — {}{}", APP_NAME, self.sh.doc.project.name, if self.sh.doc.dirty { " *" } else { "" });

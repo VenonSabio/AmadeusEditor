@@ -7,6 +7,7 @@ mod ai_panel;
 mod app;
 mod demo;
 mod audio_bridge;
+mod compress_panel;
 mod effects_panel;
 mod export_panel;
 mod inspector;
@@ -24,19 +25,12 @@ mod thumbs;
 mod timeline;
 
 fn icon() -> egui::IconData {
-    // procedural logo: red diamond on dark rounded square
-    let n = 64u32;
-    let mut rgba = vec![0u8; (n * n * 4) as usize];
-    for y in 0..n {
-        for x in 0..n {
-            let i = ((y * n + x) * 4) as usize;
-            let (fx, fy) = (x as f32 + 0.5 - 32.0, y as f32 + 0.5 - 32.0);
-            let d = fx.abs() + fy.abs();
-            let c = if d < 22.0 { [214, 58, 78, 255] } else if d < 25.0 { [240, 240, 245, 255] } else { [22, 23, 28, 255] };
-            rgba[i..i + 4].copy_from_slice(&c);
-        }
+    // assets/icon_256.png, drawn by tools/make_icon.py
+    let img = image::load_from_memory(include_bytes!("../../../assets/icon_256.png")).map(|i| i.to_rgba8()).ok();
+    match img {
+        Some(i) => egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() },
+        None => egui::IconData::default(),
     }
-    egui::IconData { rgba, width: n, height: n }
 }
 
 fn cli_ai(args: &[String], i: usize, pool: &std::sync::Arc<amadeus_media::MediaPool>) -> anyhow::Result<()> {
@@ -124,7 +118,62 @@ fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let open = std::env::args().nth(1).map(std::path::PathBuf::from);
     let pool = amadeus_media::MediaPool::shared();
+    // effects the AI may use (it does not link the renderer itself)
+    let _ = amadeus_ai::EFFECT_CATALOG.set(amadeus_render::registry().read().effects.values().map(|d| (d.id.clone(), d.label.clone(), d.category.clone())).collect());
     let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--compress") {
+        // headless: same path as the Comprimir tab (one-clip project → render queue sources)
+        let src = args.get(i + 1).cloned().unwrap_or_default();
+        let out = std::path::PathBuf::from(args.iter().position(|a| a == "--out").and_then(|k| args.get(k + 1)).cloned().unwrap_or_else(|| "comprimido.mp4".into()));
+        let preset = args.iter().position(|a| a == "--preset").and_then(|k| args.get(k + 1)).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+        let secs = args.iter().position(|a| a == "--seconds").and_then(|k| args.get(k + 1)).and_then(|x| x.parse::<f64>().ok());
+        let m = amadeus_media::probe(&src).expect("probe");
+        let c = (compress_panel::PRESETS[preset].1)();
+        let mut s = compress_panel::settings_for(&m, &c);
+        if let Some(d) = secs {
+            s.range = Some((0.0, d));
+        }
+        let project = compress_panel::project_for(&m, &s);
+        let mut js = export_panel::sources(&project, &pool, &s);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        let mut last = 0.0f32;
+        let r = amadeus_export::export(&s, &out, js.duration, js.video.as_mut().map(|b| b.as_mut() as &mut dyn amadeus_export::FrameSource), js.audio.as_mut().map(|b| b.as_mut() as &mut dyn amadeus_export::AudioSource), &mut |p| {
+            if p.fraction - last >= 0.1 {
+                last = p.fraction;
+                eprintln!("{:.0}%", p.fraction * 100.0);
+            }
+        }, &cancel);
+        let insz = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+        let outsz = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        eprintln!("compress {:?}: {} -> {} ({:?}) em {:.1}s, est {}", r.as_ref().map(|_| "ok").map_err(|e| e.to_string()), compress_panel::fmt_size(insz), compress_panel::fmt_size(outsz), s.video_codec, t0.elapsed().as_secs_f64(), compress_panel::fmt_size(compress_panel::estimate(&m, &c)));
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--bench-decode") {
+        // random-access decode timing on one file (preview scrubbing)
+        let path = args.get(i + 1).cloned().unwrap_or_default();
+        let m = amadeus_media::probe(&path).expect("probe");
+        for hw in [true, false] {
+            let pool = std::sync::Arc::new(amadeus_media::MediaPool::new(amadeus_media::PoolConfig { hw_decode: hw, ..Default::default() }));
+            let mut times = vec![];
+            for k in 0..12 {
+                let t = (k as f64 * 97.3) % m.duration.max(1.0);
+                let t0 = std::time::Instant::now();
+                let ok = pool.video_frame(&m, t, Some((960, 540))).is_some();
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+                if !ok {
+                    eprintln!("falhou em {t:.1}s");
+                }
+            }
+            let seq_t0 = std::time::Instant::now();
+            for k in 0..48 {
+                pool.video_frame(&m, 300.0 + k as f64 / m.fps.max(1.0), Some((960, 540)));
+            }
+            let seq_ms = seq_t0.elapsed().as_secs_f64() * 1000.0 / 48.0;
+            eprintln!("hw={hw}: seeks {:?} ms; sequencial {seq_ms:.1} ms/quadro", times.iter().map(|x| x.round() as i64).collect::<Vec<_>>());
+        }
+        return Ok(());
+    }
     if let Some(i) = args.iter().position(|a| a == "--ai-run") {
         // headless AI: amadeus --import video.mp4 --ai-run "remova as pausas e adicione legendas" --save out.amadeus
         std::process::exit(match cli_ai(&args, i, &pool) {

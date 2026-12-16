@@ -482,6 +482,71 @@ struct Ctx<'a> {
 }
 
 impl Compositor {
+    /// Fast path for exports/compression: when the only thing on screen at
+    /// `t` is one plain video clip (no effects, transform, crop, fade,
+    /// transition, speed ramp) whose frame already has the output size, return
+    /// the decoded frame as RGBA8 without compositing. None = use `render`.
+    pub fn passthrough(project: &Project, seq_id: &str, t: f64, out_w: u32, out_h: u32, pool: &MediaPool) -> Option<Vec<u8>> {
+        let seq = project.sequence(seq_id)?;
+        let mut found: Option<&Clip> = None;
+        for track in seq.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.hidden) {
+            let Some(ci) = track.clip_index_at(t) else { continue };
+            let c = &track.clips[ci];
+            if !c.enabled {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(c);
+        }
+        let c = found?;
+        let tr = &c.transform;
+        let k = |a: &amadeus_core::Anim<f64>, v: f64| !a.is_animated() && (a.at(t) - v).abs() < 1e-9;
+        let plain = c.kind == ClipKind::Media
+            && c.effects.is_empty()
+            && c.blend == BlendMode::Normal
+            && c.transition_in.as_ref().map(|x| x.duration <= 0.0 || t >= c.start + x.duration).unwrap_or(true)
+            && (c.fade_in <= 0.0 || t >= c.start + c.fade_in)
+            && (c.fade_out <= 0.0 || t < c.end() - c.fade_out)
+            && !c.speed.is_animated()
+            && k(&tr.x, 0.0)
+            && k(&tr.y, 0.0)
+            && k(&tr.scale, 1.0)
+            && k(&tr.scale_x, 1.0)
+            && k(&tr.scale_y, 1.0)
+            && k(&tr.rotation, 0.0)
+            && k(&tr.opacity, 1.0)
+            && k(&tr.crop_l, 0.0)
+            && k(&tr.crop_r, 0.0)
+            && k(&tr.crop_t, 0.0)
+            && k(&tr.crop_b, 0.0)
+            && !tr.flip_h
+            && !tr.flip_v;
+        if !plain {
+            return None;
+        }
+        let m = project.media.get(c.media_id.as_ref()?)?;
+        if m.kind != MediaKind::Video || m.width == 0 || m.height == 0 {
+            return None;
+        }
+        // the clip must fill the frame exactly: same aspect as the output
+        let a_src = m.width as f64 * out_h as f64;
+        let a_out = m.height as f64 * out_w as f64;
+        if (a_src - a_out).abs() > a_out * 0.004 {
+            return None;
+        }
+        let f = pool.video_frame_seq(m, c.source_time(t), Some((out_w, out_h)))?;
+        if f.width != out_w || f.height != out_h || f.data.len() != (out_w * out_h * 4) as usize {
+            return None;
+        }
+        // decoded frames may carry alpha (ProRes 4444, PNG video): only opaque ones pass
+        if f.data.chunks_exact(4).step_by(97).any(|p| p[3] != 255) {
+            return None;
+        }
+        Some(f.data.clone())
+    }
+
     pub fn new() -> Compositor {
         Compositor { text_cache: Mutex::new(TextCache { map: HashMap::new(), tick: 0 }) }
     }

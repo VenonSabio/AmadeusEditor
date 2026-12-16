@@ -147,6 +147,148 @@ pub enum Action {
     },
     /// Replace the dialogue audio with the isolated voice stem (Demucs).
     IsolateVoice,
+    /// Put a title/text on screen.
+    AddText {
+        text: String,
+        #[serde(default)]
+        start: Option<f64>,
+        #[serde(default)]
+        duration: Option<f64>,
+        /// top | center | bottom
+        #[serde(default = "d_pos")]
+        position: String,
+        #[serde(default)]
+        size: Option<f64>,
+        /// "#rrggbb" or a colour name
+        #[serde(default)]
+        color: Option<String>,
+    },
+    /// Any effect of the library, on an adjustment layer over the whole
+    /// sequence (or a time range).
+    AddEffect {
+        effect: String,
+        #[serde(default)]
+        params: serde_json::Map<String, serde_json::Value>,
+        #[serde(default)]
+        start: Option<f64>,
+        #[serde(default)]
+        end: Option<f64>,
+    },
+    /// Basic colour correction (-1..1 each).
+    AdjustColor {
+        #[serde(default)]
+        exposure: Option<f64>,
+        #[serde(default)]
+        contrast: Option<f64>,
+        #[serde(default)]
+        saturation: Option<f64>,
+        #[serde(default)]
+        temperature: Option<f64>,
+        #[serde(default)]
+        black_white: bool,
+    },
+    /// Change volume (dB) of all audio, the voice or the music.
+    SetVolume {
+        db: f64,
+        /// all | voice | music
+        #[serde(default = "d_target")]
+        target: String,
+    },
+    /// Fade the start and/or the end of the sequence.
+    Fade {
+        #[serde(default = "d_fade")]
+        seconds: f64,
+        #[serde(default = "yes")]
+        fade_in: bool,
+        #[serde(default = "yes")]
+        fade_out: bool,
+    },
+    AddMarker {
+        time: f64,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+fn d_pos() -> String {
+    "bottom".into()
+}
+fn d_target() -> String {
+    "all".into()
+}
+fn d_fade() -> f64 {
+    1.0
+}
+
+/// Effects the assistant may use: (id, name, category). Filled by the app
+/// from the effect registry (this crate does not depend on the renderer).
+pub static EFFECT_CATALOG: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
+
+fn effect_known(id: &str) -> bool {
+    EFFECT_CATALOG.get().map(|c| c.iter().any(|(i, _, _)| i == id)).unwrap_or(true)
+}
+
+/// Accept names, ids or near ids ("Gaussian Blur" → gaussian_blur).
+fn resolve_effect(name: &str) -> Option<String> {
+    let id = fold(name).trim().replace([' ', '-'], "_");
+    let cat = EFFECT_CATALOG.get()?;
+    if let Some((i, _, _)) = cat.iter().find(|(i, n, _)| *i == id || fold(n) == fold(name).trim()) {
+        return Some(i.clone());
+    }
+    cat.iter().find(|(i, n, _)| i.contains(&id) || fold(n).contains(&fold(name))).map(|(i, _, _)| i.clone())
+}
+
+fn color_from(s: &str) -> Option<Color> {
+    let t = fold(s).trim().to_string();
+    if let Some(h) = t.strip_prefix('#') {
+        if h.len() == 6 {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            return Some([((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0, 1.0]);
+        }
+    }
+    Some(match t.as_str() {
+        "branco" | "white" => [1.0, 1.0, 1.0, 1.0],
+        "preto" | "black" => [0.0, 0.0, 0.0, 1.0],
+        "vermelho" | "red" => [0.9, 0.15, 0.2, 1.0],
+        "amarelo" | "yellow" => [1.0, 0.86, 0.1, 1.0],
+        "azul" | "blue" => [0.2, 0.45, 1.0, 1.0],
+        "verde" | "green" => [0.2, 0.8, 0.35, 1.0],
+        "laranja" | "orange" => [1.0, 0.55, 0.1, 1.0],
+        "roxo" | "purple" | "violeta" => [0.6, 0.3, 0.9, 1.0],
+        "rosa" | "pink" => [1.0, 0.4, 0.7, 1.0],
+        "ciano" | "cyan" => [0.2, 0.85, 1.0, 1.0],
+        _ => return None,
+    })
+}
+
+fn json_param(v: &serde_json::Value) -> Option<Param> {
+    use amadeus_core::Anim;
+    Some(match v {
+        serde_json::Value::Number(n) => Param::Num(Anim::Const(n.as_f64()?)),
+        serde_json::Value::Bool(b) => Param::Bool(*b),
+        serde_json::Value::String(t) => match color_from(t) {
+            Some(c) if t.starts_with('#') => Param::Color(Anim::Const(c)),
+            _ => Param::Text(t.clone()),
+        },
+        serde_json::Value::Array(a) if a.len() == 2 => Param::Vec2(Anim::Const([a[0].as_f64()?, a[1].as_f64()?])),
+        serde_json::Value::Array(a) if a.len() >= 3 => {
+            let f = |i: usize| a.get(i).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+            let k = if a.iter().take(3).any(|x| x.as_f64().unwrap_or(0.0) > 1.0) { 255.0 } else { 1.0 };
+            Param::Color(Anim::Const([f(0) / k, f(1) / k, f(2) / k, if a.len() > 3 { f(3) } else { 1.0 }]))
+        }
+        _ => return None,
+    })
+}
+
+/// New adjustment layer on top of everything, spanning [t0, t1].
+fn top_adjustment(project: &mut Project, t0: f64, t1: f64, name: &str, effects: Vec<Effect>) -> Option<String> {
+    let seq = project.seq_mut();
+    seq.add_track(TrackKind::Video);
+    let ti = seq.tracks.iter().rposition(|t| t.kind == TrackKind::Video)?;
+    let mut c = Clip::adjustment(t0, (t1 - t0).max(0.04));
+    c.name = name.into();
+    c.effects = effects;
+    seq.place(ti, c, amadeus_core::PlaceMode::Overwrite)
 }
 
 impl Action {
@@ -172,6 +314,7 @@ impl Action {
             Action::AddTransitions { .. } => n,
             Action::Stabilize { .. } => Needs { stabilization: true, ..n },
             Action::IsolateVoice => Needs { stems: true, ..n },
+            Action::AddText { .. } | Action::AddEffect { .. } | Action::AdjustColor { .. } | Action::SetVolume { .. } | Action::Fade { .. } | Action::AddMarker { .. } => n,
         }
     }
 
@@ -224,6 +367,38 @@ impl Action {
                 *duration = if fin(*duration) { duration.clamp(0.05, 5.0) } else { 0.4 };
             }
             Action::Stabilize { strength } => *strength = if fin(*strength) { strength.clamp(0.0, 1.0) } else { 1.0 },
+            Action::AddText { text, start, duration, position, size, .. } => {
+                if text.trim().is_empty() {
+                    bail!("texto vazio");
+                }
+                *start = start.filter(|x| fin(*x) && *x >= 0.0);
+                *duration = duration.filter(|x| fin(*x)).map(|x| x.clamp(0.2, 36000.0));
+                *size = size.filter(|x| fin(*x)).map(|x| x.clamp(8.0, 600.0));
+                let pf = fold(position);
+                *position = if pf.contains("top") || pf.contains("cima") || pf.contains("topo") { "top".into() } else if pf.contains("cent") || pf.contains("meio") || pf.contains("middle") { "center".into() } else { "bottom".into() };
+            }
+            Action::AddEffect { effect, start, end, .. } => {
+                let id = resolve_effect(effect).or_else(|| effect_known(effect).then(|| effect.clone())).ok_or_else(|| anyhow!("efeito desconhecido: {effect}"))?;
+                *effect = id;
+                *start = start.filter(|x| fin(*x) && *x >= 0.0);
+                *end = end.filter(|x| fin(*x));
+            }
+            Action::AdjustColor { exposure, contrast, saturation, temperature, .. } => {
+                for v in [exposure, contrast, saturation, temperature] {
+                    *v = v.filter(|x| fin(*x)).map(|x| x.clamp(-1.0, 1.0));
+                }
+            }
+            Action::SetVolume { db, target } => {
+                *db = if fin(*db) { db.clamp(-60.0, 24.0) } else { 0.0 };
+                let t = fold(target);
+                *target = if t.contains("voz") || t.contains("voice") || t.contains("fala") || t.contains("dialog") { "voice".into() } else if t.contains("music") || t.contains("musica") || t.contains("trilha") { "music".into() } else { "all".into() };
+            }
+            Action::Fade { seconds, .. } => *seconds = if fin(*seconds) { seconds.clamp(0.1, 30.0) } else { 1.0 },
+            Action::AddMarker { time, .. } => {
+                if !fin(*time) || *time < 0.0 {
+                    bail!("tempo inválido");
+                }
+            }
             _ => {}
         }
         Ok(self)
@@ -278,6 +453,29 @@ impl Action {
             Action::AddTransitions { kind, duration } => format!("Adicionar transições \"{kind}\" de {duration:.2}s entre os cortes"),
             Action::Stabilize { strength } => format!("Estabilizar o vídeo (força {:.0}%)", strength * 100.0),
             Action::IsolateVoice => "Isolar a voz (separação com Demucs) e substituir o áudio dos diálogos".into(),
+            Action::AddText { text, start, position, .. } => format!("Adicionar o texto \"{text}\" ({}){}", match position.as_str() { "top" => "em cima", "center" => "no centro", _ => "embaixo" }, start.map(|t| format!(" em {t:.1}s")).unwrap_or_else(|| " no playhead".into())),
+            Action::AddEffect { effect, start, end, .. } => {
+                let name = EFFECT_CATALOG.get().and_then(|c| c.iter().find(|(i, _, _)| i == effect).map(|(_, n, _)| n.clone())).unwrap_or_else(|| effect.clone());
+                match (start, end) {
+                    (Some(a), Some(b)) => format!("Aplicar o efeito \"{name}\" de {a:.1}s a {b:.1}s"),
+                    _ => format!("Aplicar o efeito \"{name}\" no vídeo inteiro"),
+                }
+            }
+            Action::AdjustColor { exposure, contrast, saturation, temperature, black_white } => {
+                let mut v = vec![];
+                if *black_white {
+                    v.push("preto e branco".to_string());
+                }
+                for (n, x) in [("exposição", exposure), ("contraste", contrast), ("saturação", saturation), ("temperatura", temperature)] {
+                    if let Some(x) = x {
+                        v.push(format!("{n} {:+.0}%", x * 100.0));
+                    }
+                }
+                format!("Ajustar a cor: {}", if v.is_empty() { "sem mudanças".into() } else { v.join(", ") })
+            }
+            Action::SetVolume { db, target } => format!("Volume {} {:+.0} dB", match target.as_str() { "voice" => "da voz", "music" => "da música", _ => "de todo o áudio" }, db),
+            Action::Fade { seconds, fade_in, fade_out } => format!("Fade {} de {seconds:.1}s", match (fade_in, fade_out) { (true, true) => "de entrada e saída", (true, false) => "de entrada", _ => "de saída" }),
+            Action::AddMarker { time, name } => format!("Marcador em {time:.1}s{}", if name.is_empty() { String::new() } else { format!(" (\"{name}\")") }),
         }
     }
 }
@@ -474,7 +672,110 @@ fn aspect_in(c: &str) -> Aspect {
 
 const CUT_VERBS: &[&str] = &["remov", "tir", "cort", "elimin", "apag", "delet", "exclu", "remove", "cut", "trim", "drop", "get rid", "sem ", "without", "limp", "clean"];
 
+/// Text between quotes in the original (unfolded) request.
+fn quoted(text: &str) -> Option<String> {
+    for (a, b) in [('"', '"'), ('“', '”'), ('\'', '\''), ('«', '»')] {
+        if let Some(i) = text.find(a) {
+            if let Some(j) = text[i + a.len_utf8()..].find(b) {
+                let t = text[i + a.len_utf8()..i + a.len_utf8() + j].trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Generic, free-form actions (text, colour, effects, volume, fades).
+fn parse_generic(c: &str, original: &str) -> Vec<Action> {
+    let mut v = vec![];
+    if has(c, &["preto e branco", "preto_e_branco", "black_and_white", "black and white", "p&b", "monocrom", "grayscale", "cinza"]) {
+        v.push(Action::AdjustColor { exposure: None, contrast: Some(0.15), saturation: None, temperature: None, black_white: true });
+        return v;
+    }
+    let more = has(c, &["mais ", "aument", "more ", "increase", "boost", "realc"]);
+    let less = has(c, &["menos ", "diminu", "reduz", "less ", "decrease", "lower"]);
+    let amt = if less { -0.3 } else { 0.3 };
+    if (more || less) && has(c, &["satura", "cor viva", "cores vivas", "colorid", "vibrant"]) {
+        v.push(Action::AdjustColor { exposure: None, contrast: None, saturation: Some(amt), temperature: None, black_white: false });
+        return v;
+    }
+    if (more || less) && has(c, &["brilho", "clar", "bright", "exposi"]) {
+        v.push(Action::AdjustColor { exposure: Some(amt * 0.8), contrast: None, saturation: None, temperature: None, black_white: false });
+        return v;
+    }
+    if (more || less) && has(c, &["contraste", "contrast"]) {
+        v.push(Action::AdjustColor { exposure: None, contrast: Some(amt), saturation: None, temperature: None, black_white: false });
+        return v;
+    }
+    if has(c, &["mais quente", "warmer", "tom quente", "alaranjad"]) || has(c, &["mais frio", "cooler", "tom frio", "azulad"]) {
+        let warm = has(c, &["quente", "warm", "alaranjad"]);
+        v.push(Action::AdjustColor { exposure: None, contrast: None, saturation: None, temperature: Some(if warm { 0.3 } else { -0.3 }), black_white: false });
+        return v;
+    }
+    if has(c, &["volume", "mais alto", "mais baixo", "louder", "quieter"]) && !has(c, &["normaliz", "lufs"]) {
+        let up = has(c, &["aument", "mais alto", "sobe", "suba", "louder", "increase", "raise", "boost"]);
+        let down = has(c, &["diminu", "abaix", "mais baixo", "reduz", "quieter", "lower", "decrease"]);
+        if up || down {
+            let db = numbers(c).into_iter().find(|(_, u)| u.is_none()).map(|(x, _)| x.abs().min(30.0)).unwrap_or(6.0);
+            let target = if has(c, &["music", "musica", "trilha"]) { "music" } else if has(c, &["voz", "voice", "fala"]) { "voice" } else { "all" };
+            v.push(Action::SetVolume { db: if down { -db } else { db }, target: target.into() });
+            return v;
+        }
+    }
+    if has(c, &["fade", "esmaec", "escurec", "aparecer aos poucos", "sumir aos poucos"]) && !has(c, &["transic"]) {
+        let fi = has(c, &["entrada", "inicio", "comeco", " in ", "fade in", "fade-in", "aparec"]);
+        let fo = has(c, &["saida", "final", " fim", " out ", "fade out", "fade-out", "sumir", "termin"]);
+        let (fi, fo) = if !fi && !fo { (true, true) } else { (fi, fo) };
+        v.push(Action::Fade { seconds: duration_in(c).filter(|d| *d <= 30.0).unwrap_or(1.0), fade_in: fi, fade_out: fo });
+        return v;
+    }
+    if has(c, &["texto", "titulo", "title", "escrev", "write", "letreiro"]) && !has(c, &["legenda", "caption", "subtitle"]) {
+        if let Some(t) = quoted(original) {
+            let pos = if has(c, &["cima", "topo", "top"]) { "top" } else if has(c, &["meio", "centro", "center", "middle"]) { "center" } else { "bottom" };
+            let color = ["branco", "preto", "vermelho", "amarelo", "azul", "verde", "laranja", "roxo", "rosa", "ciano", "white", "red", "yellow", "blue", "green"].iter().find(|k| c.contains(*k)).map(|k| k.to_string());
+            let start = numbers(c).into_iter().find(|(_, u)| u.is_some()).map(|(x, u)| if u == Some("min") { x * 60.0 } else { x });
+            v.push(Action::AddText { text: t, start, duration: None, position: pos.into(), size: None, color });
+            return v;
+        }
+    }
+    if has(c, &["marcador", "marker"]) {
+        if let Some((t, u)) = numbers(c).into_iter().next() {
+            v.push(Action::AddMarker { time: if u == Some("min") { t * 60.0 } else { t }, name: quoted(original).unwrap_or_default() });
+            return v;
+        }
+    }
+    // "aplique o efeito X" / "coloque blur" — any effect of the library by name
+    if let Some(cat) = EFFECT_CATALOG.get() {
+        let apply = has(c, &["efeito", "effect", "aplique", "aplica", "coloque", "coloca", "adicione", "adiciona", "bota", "poe ", "apply", "add "]);
+        if apply {
+            let mut best: Option<(usize, String)> = None;
+            for (id, name, _) in cat {
+                let n = fold(name);
+                let words: Vec<&str> = n.split(|ch: char| !ch.is_alphanumeric()).filter(|w| w.len() >= 4).collect();
+                let hit = c.contains(&n) || c.contains(&id.replace('_', " ")) || (!words.is_empty() && words.iter().all(|w| c.contains(w)));
+                if hit {
+                    let score = n.len();
+                    if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                        best = Some((score, id.clone()));
+                    }
+                }
+            }
+            if let Some((_, id)) = best {
+                v.push(Action::AddEffect { effect: id, params: Default::default(), start: None, end: None });
+                return v;
+            }
+        }
+    }
+    v
+}
+
 fn parse_clause(c: &str, whole: &str) -> Vec<Action> {
+    let generic = parse_generic(c, &ORIGINAL.with(|o| o.borrow().clone()));
+    if !generic.is_empty() {
+        return generic;
+    }
     let mut v = vec![];
     let cut_verb = has(c, CUT_VERBS);
     // --- trailer / dynamic / montage / short (composite commands first)
@@ -607,8 +908,13 @@ fn parse_clause(c: &str, whole: &str) -> Vec<Action> {
     v
 }
 
-/// Deterministic parser. Splits the request into clauses and parses each.
+// Deterministic parser. Splits the request into clauses and parses each.
+thread_local! {
+    static ORIGINAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 pub fn parse_rules(text: &str) -> Plan {
+    ORIGINAL.with(|o| *o.borrow_mut() = text.to_string());
     let whole = fold(text);
     // the headline request: "edite esse vídeo para ficar dinâmico, com cortes
     // rápidos, zooms, legendas e música" → one full auto edit
@@ -637,7 +943,9 @@ pub fn parse_rules(text: &str) -> Plan {
     // split into clauses on separators and conjunctions
     let mut clauses: Vec<String> = vec![];
     let mut cur = String::new();
-    let toks: Vec<&str> = whole.split_whitespace().collect();
+    // fixed phrases that contain a conjunction stay together
+    let joined = whole.replace("preto e branco", "preto_e_branco").replace("black and white", "black_and_white").replace("rock and roll", "rock_and_roll");
+    let toks: Vec<&str> = joined.split_whitespace().collect();
     let mut i = 0;
     while i < toks.len() {
         let t = toks[i];
@@ -737,6 +1045,101 @@ impl Ollama {
         Ok((code, String::from_utf8_lossy(&body).to_string()))
     }
 
+    /// Is the Ollama server answering?
+    pub fn is_running(&self) -> bool {
+        matches!(self.request("GET", "/api/version", None, Duration::from_millis(400)), Ok((200, _)))
+    }
+
+    /// Path of the installed `ollama` executable, if any.
+    pub fn executable() -> Option<std::path::PathBuf> {
+        let mut c = vec![];
+        if let Ok(l) = std::env::var("LOCALAPPDATA") {
+            c.push(std::path::PathBuf::from(l).join("Programs").join("Ollama").join("ollama.exe"));
+        }
+        c.push("/usr/local/bin/ollama".into());
+        c.push("/usr/bin/ollama".into());
+        c.push("/opt/homebrew/bin/ollama".into());
+        c.into_iter().find(|p| p.exists())
+    }
+
+    /// Start `ollama serve` in the background (no window) and wait for it.
+    pub fn start_server(&self) -> Result<()> {
+        if self.is_running() {
+            return Ok(());
+        }
+        let exe = Self::executable().ok_or_else(|| anyhow!("Ollama não está instalado (ollama.com)"))?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("serve").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.spawn().context("não consegui iniciar o Ollama")?;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(250));
+            if self.is_running() {
+                return Ok(());
+            }
+        }
+        bail!("o Ollama não respondeu")
+    }
+
+    /// Download a model (`/api/pull`, streamed). `progress(fraction, status)`;
+    /// return false from `keep_going` to stop.
+    pub fn pull(&self, model: &str, mut progress: impl FnMut(f32, &str), keep_going: impl Fn() -> bool) -> Result<()> {
+        let addr = (self.host.as_str(), self.port).to_socket_addrs()?.next().ok_or_else(|| anyhow!("endereço inválido"))?;
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).context("Ollama não está rodando")?;
+        s.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let body = serde_json::json!({"model": model, "stream": true}).to_string();
+        let req = format!("POST /api/pull HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", self.host, self.port, body.len());
+        s.write_all(req.as_bytes())?;
+        let mut pending = String::new();
+        let mut buf = [0u8; 16384];
+        let mut last_err = None;
+        let mut done = false;
+        loop {
+            if !keep_going() {
+                bail!("cancelado");
+            }
+            let n = match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+            // each JSON status is one line; chunk-size lines and headers are skipped
+            while let Some(i) = pending.find('\n') {
+                let line: String = pending.drain(..=i).collect();
+                let line = line.trim();
+                if !line.starts_with('{') {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                if let Some(e) = v["error"].as_str() {
+                    last_err = Some(e.to_string());
+                }
+                let st = v["status"].as_str().unwrap_or("");
+                let frac = match (v["completed"].as_f64(), v["total"].as_f64()) {
+                    (Some(c), Some(t)) if t > 0.0 => (c / t) as f32,
+                    _ => -1.0,
+                };
+                progress(frac, st);
+                if st == "success" {
+                    done = true;
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            bail!("Ollama: {e}");
+        }
+        if !done {
+            bail!("o download terminou sem confirmação");
+        }
+        Ok(())
+    }
+
     /// Installed model names (empty when Ollama is not running).
     pub fn models(&self) -> Vec<String> {
         let Ok((200, body)) = self.request("GET", "/api/tags", None, Duration::from_millis(400)) else { return vec![] };
@@ -773,6 +1176,13 @@ impl Ollama {
     }
 }
 
+fn effect_list() -> String {
+    match EFFECT_CATALOG.get() {
+        Some(c) if !c.is_empty() => c.iter().map(|(i, n, _)| format!("{i}: {n}")).collect::<Vec<_>>().join("; "),
+        _ => "gaussian_blur, vignette, film_grain, glow, color_correct, letterbox, rgb_split, glitch, camera_shake, zoom_pulse".into(),
+    }
+}
+
 /// System prompt describing the Action schema.
 pub fn system_prompt(project_summary: &str) -> String {
     format!(
@@ -799,9 +1209,18 @@ Responda SOMENTE com JSON no formato {{"actions": [ ... ]}}. Cada ação é um o
 - {{"action":"add_transitions","kind":"cross_dissolve|dip_black|dip_white|wipe_left|slide|zoom","duration":0.4}}
 - {{"action":"stabilize","strength":1}}
 - {{"action":"isolate_voice"}}
-Use apenas essas ações. Se nada se aplicar, responda {{"actions": []}}.
+- {{"action":"add_text","text":"...","start":0,"duration":4,"position":"top|center|bottom","size":90,"color":"amarelo ou hex rrggbb"}}  título/texto na tela
+- {{"action":"add_effect","effect":"<id>","params":{{}},"start":0,"end":10}}  qualquer efeito da lista abaixo (sem start/end = vídeo todo)
+- {{"action":"adjust_color","exposure":0.1,"contrast":0.2,"saturation":0.3,"temperature":-0.2,"black_white":false}}  valores de -1 a 1
+- {{"action":"set_volume","db":6,"target":"all|voice|music"}}
+- {{"action":"fade","seconds":1,"fade_in":true,"fade_out":true}}
+- {{"action":"add_marker","time":12.5,"name":"..."}}
+Combine várias ações para pedidos livres. Use apenas essas ações. Se nada se aplicar, responda {{"actions": []}}.
+Efeitos disponíveis (id: nome):
+{effects}
 Projeto atual:
-{project_summary}"#
+{project_summary}"#,
+        effects = effect_list()
     )
 }
 
@@ -1160,6 +1579,104 @@ fn execute_one(project: &mut Project, a: &Action, analysis: &AnalysisSet) -> Res
             }
             out.push(if n > 0 { format!("Voz isolada em {n} clipes de áudio (stems importados na pasta \"Stems\")") } else { "Separação indisponível (Python/Demucs)".into() });
         }
+        Action::AddText { text, start, duration, position, size, color } => {
+            use amadeus_core::Anim;
+            let seq = project.seq();
+            let (w, h) = (seq.width as f64, seq.height as f64);
+            let total = seq.duration();
+            let t0 = start.unwrap_or(0.0);
+            let dur = duration.unwrap_or_else(|| if start.is_none() && total > 0.0 { total.min(5.0) } else { 4.0 });
+            let mut c = Clip::text(text, t0, dur);
+            let base = size.unwrap_or(h.min(w) * 0.075);
+            if let Some(st) = c.text.as_mut() {
+                st.size = Anim::Const(base);
+                st.bold = true;
+                st.stroke_width = (base * 0.06).max(2.0);
+                st.stroke_color = [0.0, 0.0, 0.0, 1.0];
+                st.anim_in = TextAnim { kind: "pop".into(), duration: 0.3 };
+                st.anim_out = TextAnim { kind: "fade".into(), duration: 0.3 };
+                if let Some(col) = color.as_deref().and_then(color_from) {
+                    st.color = Anim::Const(col);
+                }
+            }
+            let y = match position.as_str() { "top" => -h * 0.36, "center" => 0.0, _ => h * 0.34 };
+            c.transform.y = Anim::Const(y);
+            let seq = project.seq_mut();
+            let ti = seq.free_track_or_new(TrackKind::Video, t0, t0 + dur);
+            seq.place(ti, c, amadeus_core::PlaceMode::Overwrite);
+            out.push(format!("Texto \"{text}\" adicionado em {t0:.1}s"));
+        }
+        Action::AddEffect { effect, params, start, end } => {
+            let total = project.seq().duration().max(1.0);
+            let t0 = start.unwrap_or(0.0).min(total);
+            let t1 = end.unwrap_or(total).clamp(t0 + 0.04, total.max(t0 + 0.04));
+            let mut e = Effect::new(effect);
+            for (k, v) in params {
+                if let Some(p) = json_param(v) {
+                    e.params.insert(k.clone(), p);
+                }
+            }
+            top_adjustment(project, t0, t1, &format!("IA: {effect}"), vec![e]);
+            out.push(format!("Efeito {effect} aplicado ({t0:.1}s–{t1:.1}s) numa camada de ajuste — ajuste os parâmetros no Inspector"));
+        }
+        Action::AdjustColor { exposure, contrast, saturation, temperature, black_white } => {
+            use amadeus_core::Anim;
+            let total = project.seq().duration().max(1.0);
+            let mut e = Effect::new("color_correct");
+            for (k, v) in [("exposure", exposure), ("contrast", contrast), ("saturation", saturation), ("temperature", temperature)] {
+                if let Some(v) = v {
+                    e.params.insert(k.into(), Param::Num(Anim::Const(*v)));
+                }
+            }
+            if *black_white {
+                e.params.insert("saturation".into(), Param::Num(Anim::Const(-1.0)));
+            }
+            top_adjustment(project, 0.0, total, "IA: cor", vec![e]);
+            out.push("Correção de cor aplicada numa camada de ajuste".into());
+        }
+        Action::SetVolume { db, target } => {
+            use amadeus_core::Anim;
+            let music: Vec<String> = project.media.keys().filter(|id| auto_editor::is_music_media(project, id)).cloned().collect();
+            let mut n = 0;
+            for t in project.seq_mut().tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio && !t.locked) {
+                let is_music_track = t.role == "music";
+                for c in t.clips.iter_mut() {
+                    let is_music = is_music_track || c.media_id.as_ref().map(|m| music.contains(m)).unwrap_or(false);
+                    let hit = match target.as_str() { "music" => is_music, "voice" => !is_music, _ => true };
+                    if hit {
+                        let cur = c.audio.volume_db.at(0.0);
+                        c.audio.volume_db = Anim::Const((cur + db).clamp(-60.0, 24.0));
+                        n += 1;
+                    }
+                }
+            }
+            out.push(format!("Volume alterado em {db:+.0} dB em {n} clipes de áudio"));
+        }
+        Action::Fade { seconds, fade_in, fade_out } => {
+            let seq = project.seq_mut();
+            let end = seq.duration();
+            let mut n = 0;
+            for t in seq.tracks.iter_mut().filter(|t| !t.locked) {
+                let audio = t.kind == TrackKind::Audio;
+                for c in t.clips.iter_mut() {
+                    if *fade_in && c.start < 0.01 {
+                        if audio { c.audio.fade_in = seconds.min(c.duration) } else { c.fade_in = seconds.min(c.duration) }
+                        n += 1;
+                    }
+                    if *fade_out && (c.end() - end).abs() < 0.01 {
+                        if audio { c.audio.fade_out = seconds.min(c.duration) } else { c.fade_out = seconds.min(c.duration) }
+                        n += 1;
+                    }
+                }
+            }
+            out.push(format!("Fade de {seconds:.1}s aplicado em {n} clipes"));
+        }
+        Action::AddMarker { time, name } => {
+            let seq = project.seq_mut();
+            seq.markers.push(Marker { t: *time, name: name.clone(), color: [0.2, 0.7, 1.0, 1.0], duration: 0.0 });
+            seq.markers.sort_by(|a, b| a.t.total_cmp(&b.t));
+            out.push(format!("Marcador em {time:.1}s"));
+        }
     }
     Ok(out)
 }
@@ -1394,6 +1911,78 @@ mod tests {
     }
 
     /// Talks to a running Ollama with an installed model:
+    fn catalog() {
+        let _ = EFFECT_CATALOG.set(vec![
+            ("gaussian_blur".into(), "Desfoque gaussiano".into(), "Desfoque".into()),
+            ("vignette".into(), "Vinheta".into(), "Estilo".into()),
+            ("glitch".into(), "Glitch".into(), "Estilo".into()),
+            ("color_correct".into(), "Correção de cor".into(), "Cor".into()),
+        ]);
+    }
+
+    #[test]
+    fn free_form_rules() {
+        catalog();
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("deixe o vídeo preto e branco", vec!["adjust_color"]),
+            ("aumente a saturação", vec!["adjust_color"]),
+            ("deixa mais quente", vec!["adjust_color"]),
+            ("aumente o volume da música em 4 dB", vec!["set_volume"]),
+            ("abaixe o volume", vec!["set_volume"]),
+            ("coloque um fade no final", vec!["fade"]),
+            ("escreva o título \"O GOKU VOLTOU\" em cima", vec!["add_text"]),
+            ("aplique o efeito glitch", vec!["add_effect"]),
+            ("coloca uma vinheta", vec!["add_effect"]),
+            ("adicione um desfoque gaussiano", vec!["add_effect"]),
+            ("adicione um marcador em 12s", vec!["add_marker"]),
+            ("remova as pausas e deixe preto e branco", vec!["remove_silences", "adjust_color"]),
+        ];
+        for (text, want) in cases {
+            let p = parse_rules(text);
+            assert_eq!(kinds(&p), want, "{text}: {:?}", p.unknown);
+        }
+        let p = parse_rules("escreva o título \"O GOKU VOLTOU\" em cima");
+        match &p.steps[0].action {
+            Action::AddText { text, position, .. } => {
+                assert_eq!(text, "O GOKU VOLTOU");
+                assert_eq!(position, "top");
+            }
+            a => panic!("{a:?}"),
+        }
+    }
+
+    #[test]
+    fn free_form_json_and_execution() {
+        catalog();
+        // what a local LLM answers for "deixe com cara de VHS antigo com título '1998'"
+        let v = serde_json::json!({"actions": [
+            {"action": "add_effect", "effect": "Glitch", "params": {"intensity": 0.4}},
+            {"action": "adjust_color", "saturation": -0.4, "contrast": 0.2},
+            {"action": "add_text", "text": "1998", "position": "top", "color": "#ffcc00"},
+            {"action": "fade", "seconds": 2},
+            {"action": "set_volume", "db": -3, "target": "music"},
+            {"action": "add_effect", "effect": "nao_existe"}
+        ]});
+        let (actions, bad) = actions_from_json(&v);
+        assert_eq!(actions.len(), 5, "{bad:?}");
+        assert_eq!(bad.len(), 1);
+        let mut p = Project::new("t", 1920, 1080, 30.0);
+        p.seq_mut().place(0, Clip::solid([0.2, 0.2, 0.2, 1.0], 0.0, 10.0), amadeus_core::PlaceMode::Overwrite);
+        let lines = execute(&mut p, &actions, &AnalysisSet::default()).unwrap();
+        assert_eq!(lines.len(), 5);
+        let seq = p.seq();
+        seq.check().unwrap();
+        let adj: Vec<&Clip> = seq.all_clips().map(|(_, c)| c).filter(|c| c.kind == ClipKind::Adjustment).collect();
+        assert_eq!(adj.len(), 2);
+        assert!(adj.iter().any(|c| c.effects[0].kind == "glitch" && (c.effects[0].params["intensity"].num(0.0) - 0.4).abs() < 1e-9));
+        assert!(adj.iter().all(|c| (c.duration - 10.0).abs() < 1e-6));
+        let txt = seq.all_clips().map(|(_, c)| c).find(|c| c.kind == ClipKind::Text).unwrap();
+        assert_eq!(txt.text.as_ref().unwrap().text, "1998");
+        assert!(txt.transform.y.at(0.0) < 0.0);
+        let solid = seq.all_clips().map(|(_, c)| c).find(|c| c.kind == ClipKind::Solid).unwrap();
+        assert!((solid.fade_in - 2.0).abs() < 1e-9 && (solid.fade_out - 2.0).abs() < 1e-9);
+    }
+
     /// `cargo test -p amadeus-ai -- --ignored ollama_live`
     #[test]
     #[ignore]

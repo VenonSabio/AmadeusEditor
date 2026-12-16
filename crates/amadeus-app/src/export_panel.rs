@@ -27,6 +27,9 @@ impl amadeus_export::FrameSource for CompSource {
         (self.w, self.h)
     }
     fn frame(&mut self, t: f64) -> Vec<u8> {
+        if let Some(px) = amadeus_render::Compositor::passthrough(&self.project, &self.seq, t, self.w, self.h, &self.pool) {
+            return px;
+        }
         self.comp.render(&self.project, &self.seq, t, self.w, self.h, &self.pool).to_rgba8()
     }
 }
@@ -80,6 +83,12 @@ pub struct ExportState {
     only_inout: bool,
     folder: PathBuf,
     name: String,
+}
+
+impl ExportState {
+    pub fn is_busy(&self) -> bool {
+        self.queue.jobs().iter().any(|j| matches!(j.status, JobStatus::Running | JobStatus::Queued))
+    }
 }
 
 impl Default for ExportState {

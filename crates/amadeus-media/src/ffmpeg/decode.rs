@@ -521,6 +521,9 @@ impl VideoDecoder {
 
     fn seek(&mut self, t: f64) -> Result<()> {
         self.stats.seeks += 1;
+        if std::env::var_os("AMADEUS_DEBUG_SEEK").is_some() {
+            eprintln!("seek {t:.3}");
+        }
         let ts = ((t.max(0.0) + self.t0) / self.tb).floor() as i64;
         unsafe {
             let mut r = ffi::av_seek_frame(self.ic.0, self.si as i32, ts, ffi::AVSEEK_FLAG_BACKWARD);
@@ -556,6 +559,15 @@ impl VideoDecoder {
             }
             let e = ffi::avformat_index_get_entry(st, i);
             if e.is_null() {
+                return None;
+            }
+            // Some demuxers (Matroska before its Cues are read, MPEG-TS) build the
+            // index while reading, so it only knows keyframes already passed.
+            // If it does not reach past t it cannot tell — report unknown so the
+            // caller seeks instead of decoding everything in between.
+            let n = ffi::avformat_index_get_entries_count(st);
+            let last = ffi::avformat_index_get_entry(st, n - 1);
+            if last.is_null() || (*last).timestamp < ts {
                 return None;
             }
             Some((*e).timestamp as f64 * self.tb - self.t0)
@@ -693,6 +705,9 @@ impl VideoDecoder {
                     self.pos = Some(p);
                 }
                 Some((f, p)) => {
+                    if std::env::var_os("AMADEUS_DEBUG_SEEK").is_some() && self.cur.is_none() {
+                        eprintln!("  first frame after seek: pts {p:.3} (target {target:.3})");
+                    }
                     if self.cur.is_none() && need_seek && seek_t > 0.0 && retries < 4 {
                         // landed after the target (bad index / open GOP): go further back
                         retries += 1;

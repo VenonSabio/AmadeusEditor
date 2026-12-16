@@ -13,6 +13,9 @@ pub const TEXT: Color32 = Color32::from_rgb(228, 230, 236);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(140, 145, 158);
 /// Amadeus red (logo colour)
 pub const ACCENT: Color32 = Color32::from_rgb(214, 58, 78);
+pub const WARN: Color32 = Color32::from_rgb(255, 176, 72);
+pub const DANGER: Color32 = Color32::from_rgb(190, 48, 60);
+pub const OK: Color32 = Color32::from_rgb(90, 200, 130);
 pub const SELECT: Color32 = Color32::from_rgb(255, 196, 64);
 pub const PLAYHEAD: Color32 = Color32::from_rgb(255, 70, 80);
 pub const KEYFRAME: Color32 = Color32::from_rgb(255, 214, 90);

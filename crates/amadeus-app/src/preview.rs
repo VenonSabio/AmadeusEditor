@@ -40,6 +40,8 @@ pub struct PreviewRenderer {
     pub shown_key: Option<(u64, i64, u32, u32)>,
     requested_key: Option<(u64, i64, u32, u32)>,
     pub last_ms: f32,
+    /// rendered frames shown and their render times (for --bench)
+    pub stats: Vec<f32>,
     pub enabled: bool,
     /// the last rendered frame (for scopes / snapshot)
     pub last_frame: Option<Arc<Frame>>,
@@ -68,7 +70,7 @@ impl PreviewRenderer {
                 })
                 .ok();
         }
-        PreviewRenderer { latest, wake: wake_tx, done: done_rx, texture: None, shown_key: None, requested_key: None, last_ms: 0.0, enabled, last_frame: None }
+        PreviewRenderer { latest, wake: wake_tx, done: done_rx, texture: None, shown_key: None, requested_key: None, last_ms: 0.0, stats: vec![], enabled, last_frame: None }
     }
 
     pub fn request(&mut self, project: &Project, revision: u64, t: f64, w: u32, h: u32) {
@@ -103,6 +105,7 @@ impl PreviewRenderer {
             }
             self.shown_key = Some(f.key);
             self.last_ms = f.ms;
+            self.stats.push(f.ms);
             self.last_frame = Some(Arc::new(f));
         }
         if self.requested_key != self.shown_key {
@@ -121,6 +124,11 @@ pub fn show(ui: &mut egui::Ui, sh: &mut Shared) {
     let view = Rect::from_min_max(avail.min, Pos2::new(avail.right(), avail.bottom() - bar_h));
     let painter = ui.painter_at(view);
     painter.rect_filled(view, 0.0, Color32::from_rgb(10, 10, 12));
+    if sh.doc.project.seq().tracks.iter().all(|t| t.clips.is_empty()) {
+        welcome(ui, sh, avail);
+        ui.allocate_rect(avail, egui::Sense::hover());
+        return;
+    }
     let k = (view.width() / sw).min(view.height() / sh_).max(0.01);
     let frame_rect = Rect::from_center_size(view.center(), Vec2::new(sw * k, sh_ * k));
 
@@ -206,5 +214,59 @@ pub fn show(ui: &mut egui::Ui, sh: &mut Shared) {
         if sh.preview.enabled {
             ui.label(egui::RichText::new(format!("{:.0} ms/quadro", sh.preview.last_ms)).small().color(theme::TEXT_DIM));
         }
+    });
+}
+
+
+/// Start screen shown while the sequence is empty.
+fn welcome(ui: &mut egui::Ui, sh: &mut Shared, view: Rect) {
+    let w = 460.0f32.min(view.width() - 24.0);
+    let area = Rect::from_center_size(view.center(), Vec2::new(w, (view.height() - 16.0).min(440.0)));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("◆ AMADEUS EDITOR").size(26.0).strong().color(theme::ACCENT));
+            ui.label(egui::RichText::new("Arraste vídeos para cá ou escolha por onde começar").color(theme::TEXT_DIM));
+            ui.add_space(14.0);
+            let big = |ui: &mut egui::Ui, text: &str, primary: bool| {
+                let mut b = egui::Button::new(egui::RichText::new(text).size(15.0).strong().color(if primary { Color32::WHITE } else { theme::TEXT })).min_size(Vec2::new(w * 0.8, 38.0));
+                if primary {
+                    b = b.fill(theme::ACCENT);
+                }
+                ui.add(b).clicked()
+            };
+            if big(ui, "➕  Importar vídeos e começar a editar", true) {
+                sh.ui_cmds.push("Importar mídia");
+            }
+            ui.add_space(4.0);
+            if big(ui, "◆  Pedir uma edição para a Amadeus AI", false) {
+                sh.ui_cmds.push("Importar mídia");
+                sh.focus_tab = Some(crate::app::Tab::Ai);
+            }
+            ui.add_space(4.0);
+            if big(ui, "🗜  Só comprimir um vídeo (deixar leve)", false) {
+                sh.focus_tab = Some(crate::app::Tab::Compress);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - w * 0.8).max(0.0) / 2.0);
+                if ui.add(egui::Button::new("📂 Abrir projeto").min_size(Vec2::new(w * 0.4 - 4.0, 30.0))).clicked() {
+                    sh.ui_cmds.push("Abrir projeto");
+                }
+                if ui.add(egui::Button::new("✨ Ver um exemplo").min_size(Vec2::new(w * 0.4 - 4.0, 30.0))).clicked() {
+                    sh.ui_cmds.push("Projeto de exemplo");
+                }
+            });
+            let recent = crate::app::recent_projects();
+            if !recent.is_empty() {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("Recentes").small().strong().color(theme::TEXT_DIM));
+                for p in recent.iter().take(4) {
+                    let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    if ui.link(name).on_hover_text(p.display().to_string()).clicked() {
+                        sh.open_recent = Some(p.clone());
+                    }
+                }
+            }
+        });
     });
 }

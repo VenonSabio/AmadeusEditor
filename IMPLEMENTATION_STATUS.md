@@ -99,5 +99,21 @@ _Atualizado: 2026-12-15_
 | IA sem janela: `--import vídeo --ai-run "pedido" --save` | ✅ testado em vídeo real de 2:30 (190 legendas + cortes em 33 s) |
 | Exportação em release: demo 1080p30 a 31,5 fps (NVENC) | ✅ medido |
 
+## Atualização de 16/12/2026
+| Funcionalidade | Estado |
+|---|---|
+| Correção do travamento em vídeos longos (MKV): o índice de quadros-chave do Matroska só é lido no 1º salto; o decodificador decodificava tudo até o ponto. Salto no episódio de DBS (23 min): 2.400 ms → ~50 ms | ✅ medido (`--bench-decode`) |
+| Interface com projeto de 23 min + 586 clipes: 2–3 ms por quadro; preview 101 ms/quadro em média ao pular pela timeline | ✅ medido (`--bench`) |
+| IA no episódio inteiro (23 min): 6 min de análise, 90 pausas removidas, 406 legendas | ✅ testado |
+| Prompt livre: ações genéricas (texto, qualquer efeito da biblioteca, cor/preto e branco, volume, fade, marcador) para o modelo local e para as regras | ✅ testado (regras + JSON de modelo → timeline) · 🟦 com modelo real: precisa baixar um modelo pelo botão do painel |
+| Botão de baixar/iniciar o modelo local (Ollama) com progresso e Parar | 🟦 implementado, não executado (o download é do usuário) |
+| Botão "⏹ Parar" para a IA (análise, interpretação e download) | ✅ (o cancelamento mata o processo Python) · 🟦 clique na interface |
+| Confirmar antes de sair do app, criar projeto novo ou abrir outro (salvar / sair sem salvar / cancelar) | ✅ testado na janela (`--ask-quit`) |
+| Projeto novo só com V1 e A1 (trilhas novas são criadas quando precisa) | ✅ |
+| Comprimir vídeo (estilo HandBrake): 7 predefinições, RF, tamanho final em MB, resolução, fps, codec H.264/H.265/AV1, GPU, velocidade, áudio, lote | ✅ testado (`--compress`: 60 s de DBS 1080p, H.265 RF 28 a 85 fps; 720p a 155 fps) |
+| Caminho rápido de exportação (vídeo sem efeitos vai direto do decodificador ao encoder) | ✅ (45 → 85 fps em 1080p) |
+| Tela inicial, barra de ferramentas com botões nomeados, ícones nas abas, projetos recentes | ✅ testado na janela |
+| Ícone próprio (original, `tools/make_icon.py`) na janela e no .exe | ✅ |
+
 ## Ainda não iniciado
 Sistema de plugins, painel de legendas, motion tracking na interface, instalador, ícone final, manual, atualizações.

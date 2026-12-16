@@ -8,7 +8,12 @@ use amadeus_core::{Anim, Interp};
 
 fn project(w: u32, h: u32) -> Project {
     let mut p = Project::new("teste", w, h, 30.0);
-    p.seq_mut().background = [0.0, 0.0, 0.0, 1.0];
+    // these tests stack clips on three video tracks
+    let seq = p.seq_mut();
+    while seq.tracks.iter().filter(|t| t.kind == amadeus_core::model::TrackKind::Video).count() < 3 {
+        seq.add_track(amadeus_core::model::TrackKind::Video);
+    }
+    seq.background = [0.0, 0.0, 0.0, 1.0];
     p
 }
 

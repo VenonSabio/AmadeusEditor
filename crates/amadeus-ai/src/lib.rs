@@ -30,7 +30,7 @@ pub mod sidecar;
 pub mod transcribe;
 pub mod vision;
 
-pub use assistant::{execute, interpret, parse_rules, Action, Interpreter, Plan};
+pub use assistant::{execute, interpret, parse_rules, Action, Interpreter, Ollama, Plan, EFFECT_CATALOG};
 pub use auto_editor::{analyze_media, analyze_project, auto_edit, AnalysisSet, AnalyzeOptions, AutoEditOptions, AutoEditReport, MediaAnalysis, Needs};
 pub use edit_ops::{Aspect, CaptionPreset};
 pub use jobs::{Job, JobCtx};

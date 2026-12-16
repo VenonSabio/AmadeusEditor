@@ -991,7 +991,7 @@ impl Default for Project {
 
 impl Project {
     pub fn new(name: &str, width: u32, height: u32, fps: f64) -> Project {
-        let seq = Sequence::new("Sequência 1", width, height, fps, 3, 3);
+        let seq = Sequence::new("Sequência 1", width, height, fps, 1, 1);
         Project {
             version: PROJECT_VERSION,
             id: new_id("p"),
