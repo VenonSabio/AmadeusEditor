@@ -1,3 +1,7 @@
 [env]
 FFMPEG_DIR = { value = "third_party/ffmpeg", relative = true }
 LIBCLANG_PATH = { value = "third_party/libclang/libclang-18.1.1.data/platlib/clang/native", relative = true }
+
+# Link the C runtime statically so the exe runs without the VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

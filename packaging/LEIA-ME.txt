@@ -1,0 +1,32 @@
+AMADEUS EDITOR — editor de vídeo livre e de código aberto
+Criado por VenonSabio (Caio Nazareth) — https://github.com/VenonSabio/AmadeusEditor
+Licença: GPL-3.0-or-later (veja LICENSE e NOTICE.md)
+
+COMO ABRIR
+  1. Extraia a pasta inteira do zip (não rode de dentro do zip).
+  2. Dê dois cliques em amadeus.exe.
+  Os arquivos .dll precisam ficar na mesma pasta do amadeus.exe.
+
+REQUISITOS
+  - Windows 10 ou 11, 64 bits, com OpenGL 3.3 (qualquer placa de vídeo dos últimos ~10 anos).
+  - Placa NVIDIA: exportação e compressão aceleradas (NVENC). Sem NVIDIA, usa o processador.
+
+AMADEUS AI (opcional)
+  O editor funciona sem nada disso. Para as ferramentas de IA:
+  - Legendas automáticas e remoção de pausas: Python 3.10+ e
+        pip install faster-whisper
+  - Separar voz e música: pip install demucs
+  - Rostos/enquadramento automático: pip install mediapipe opencv-python
+  - Prompt livre (pedir qualquer edição em texto): instale o Ollama
+    (https://ollama.com) e baixe o modelo pelo botão no painel Amadeus AI.
+  Tudo roda no seu PC; nada é enviado para a internet.
+
+LINHA DE COMANDO
+  amadeus.exe --demo                         abre o projeto de exemplo
+  amadeus.exe --compress video.mp4 --preset 0 --out leve.mp4
+  amadeus.exe --import video.mp4 --ai-run "remova as pausas" --save projeto.amadeus
+
+FFMPEG
+  Os arquivos av*.dll, sw*.dll são o FFmpeg 8.1 (build BtbN, GPL), sob a
+  licença em FFMPEG-LICENSE.txt. Código-fonte: https://ffmpeg.org e
+  https://github.com/BtbN/FFmpeg-Builds
